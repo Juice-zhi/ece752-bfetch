@@ -4,6 +4,10 @@
 # filterinit knobs. Variants: base (paper insertion, filter init 2), LRU insertion of prefetches
 # in L2 and L3, that plus filter init 1, and LRU insertion in all three levels.
 #   docker run --rm -v 'E:\ECE752-BFetch:/proj' cbp-dev bash /proj/scripts/run_mitig.sh [jobs]
+# Historical recipe. The old restart/coverage scheme cannot certify new results.
+echo "Archived batch driver. Use remediation/campaign/README.md for fresh runs." >&2
+exit 64
+
 set -euo pipefail
 JOBS=${1:-8}
 export OUT=/proj/results/mitig

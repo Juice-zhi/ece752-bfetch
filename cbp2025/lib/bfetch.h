@@ -6,11 +6,20 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cassert>
+#include <cmath>
+#include <memory>
+#include <optional>
+#include <stdexcept>
 #include <cstdio>
 #include <deque>
+#include <unordered_set>
+#include <map>
+#include <string>
 #include <vector>
 #include "sim_common_structs.h"
 #include "core_lookahead.h"
+#include "predictor_policy.h"
 
 // A branch in the dynamic stream. The simulator keeps the branch being simulated and the
 // branches after it, read ahead from the trace, so the oracle can follow the true path and
@@ -42,31 +51,43 @@ class TournamentPredictor
     std::array<uint8_t, 1 << GHIST_BITS> choice;   // >= 2 selects the global prediction
 
     static uint8_t sat(uint8_t c, bool up, uint8_t max) { return up ? (c < max ? c + 1 : c) : (c > 0 ? c - 1 : c); }
+public:
+    using LocalHistory = decltype(lht);
+    const LocalHistory &local_histories() const { return lht; }
+    static uint16_t next_local(uint16_t h, bool taken) { return ((h << 1) | taken) & LMASK; }
     static size_t lht_index(uint64_t pc) { return (pc >> 2) & ((1u << LHT_BITS) - 1); }
 
-public:
     TournamentPredictor() { local_pht.fill(3); global_pht.fill(1); choice.fill(2); }
 
     uint16_t local_history(uint64_t pc) const { return lht[lht_index(pc)]; }
 
-    bool predict(uint64_t ghist, uint16_t lhist) const
+    struct Prediction {
+        uint16_t local_index, global_index;
+        bool local, global, chosen;
+    };
+
+    Prediction observe(uint64_t ghist, uint16_t lhist) const
     {
-        const bool local = local_pht[lhist & LMASK] >= 4;
-        const bool global = global_pht[ghist & GMASK] >= 2;
-        return choice[ghist & GMASK] >= 2 ? global : local;
+        const auto li = static_cast<uint16_t>(lhist & LMASK);
+        const auto gi = static_cast<uint16_t>(ghist & GMASK);
+        const bool local = local_pht[li] >= 4;
+        const bool global = global_pht[gi] >= 2;
+        return {li, gi, local, global, choice[gi] >= 2 ? global : local};
     }
 
-    void update(uint64_t pc, uint64_t ghist, bool taken)
+    bool predict(uint64_t ghist, uint16_t lhist) const { return observe(ghist, lhist).chosen; }
+
+    void update(uint64_t pc, const Prediction &sample, bool taken)
     {
         uint16_t &lh = lht[lht_index(pc)];
-        uint8_t &lc = local_pht[lh & LMASK];
-        uint8_t &gc = global_pht[ghist & GMASK];
-        const bool local = lc >= 4, global = gc >= 2;
-        if (local != global)
-            choice[ghist & GMASK] = sat(choice[ghist & GMASK], global == taken, 3);
+        uint8_t &lc = local_pht[sample.local_index];
+        uint8_t &gc = global_pht[sample.global_index];
+        auto &which = choice[sample.global_index];
+        if (sample.local != sample.global)
+            which = sat(which, sample.global == taken, 3);
         lc = sat(lc, taken, 7);
         gc = sat(gc, taken, 3);
-        lh = ((lh << 1) | taken) & LMASK;
+        lh = next_local(lh, taken);
     }
 };
 
@@ -83,20 +104,28 @@ class PathConfidence
     static size_t index(uint64_t pc, uint64_t ghist) { return ((pc >> 2) ^ ((ghist & 0xff) << 3)) % ENTRIES; }
 
 public:
+    struct Observation { size_t index; uint8_t level; };
+
+    Observation observe(uint64_t pc, uint64_t ghist) const
+    {
+        const auto i = index(pc, ghist);
+        return {i, jrs[i]};
+    }
+
     double probability(uint64_t pc, uint64_t ghist) const
     {
-        const uint8_t level = jrs[index(pc, ghist)];
+        const uint8_t level = observe(pc, ghist).level;
         return (correct[level] + 1.0) / (total[level] + 2.0);
     }
 
-    void update(uint64_t pc, uint64_t ghist, bool was_correct)
+    void update(const Observation &sample, bool was_correct)
     {
-        uint8_t &level = jrs[index(pc, ghist)];
-        correct[level] += was_correct;
-        if (++total[level] >= (1u << 16)) {   // halve the counts so the rates keep adapting
-            correct[level] >>= 1;
-            total[level] >>= 1;
+        correct[sample.level] += was_correct;
+        if (++total[sample.level] >= (1u << 16)) {
+            correct[sample.level] >>= 1;
+            total[sample.level] >>= 1;
         }
+        auto &level = jrs[sample.index];
         level = was_correct ? std::min<uint8_t>(level + 1, 15) : 0;
     }
 };
@@ -115,7 +144,6 @@ public:
     static constexpr int BTB_ENTRIES = 4096;        // stands in for the core's BTB, which B-Fetch reads for targets
     static constexpr int NUM_REGS = 66;             // int r0-r31, fp/simd r32-r63, flags r64, zero r65
     static constexpr int ZERO_REG = 65;
-    static constexpr int ARF_DEPTH = 32;            // recent writes kept per register (see read_arf)
     static constexpr int RECENT_PF_ENTRIES = 64;    // our addition: skip blocks prefetched very recently
     static constexpr uint64_t PF_AGE_LIMIT = 32;    // cycles a queued prefetch may wait for a load/store slot
     static constexpr int MAX_DEPTH_LIMIT = 64;
@@ -133,7 +161,10 @@ public:
         bool per_load_filter = true;
         int filter_init = 2;          // each of the three counters
         int filter_threshold = FILTER_THRESHOLD;   // a load is allowed while its three counters sum to at least this
-        int probe_period = 0;         // 0 as in the paper; N lets one blocked candidate in N through
+        uint64_t probe_phase = 0;
+        uint64_t probe_period = 0;         // 0 as in the paper; N lets one blocked candidate in N through
+        BFetchTrainingPolicy training_policy = BFetchTrainingPolicy::Retirement;
+        WalkRegisterInputs registers;
         int shadow = 0;               // oracle mode only: also score the core predictor along the true path,
                                       // 1 with register values from the lookahead start, 2 with true values
     };
@@ -147,38 +178,94 @@ public:
 
     void configure(const Config &c, CoreLookahead *core_lookahead)
     {
+        if (!std::isfinite(c.conf_threshold) || c.conf_threshold < 0 || c.conf_threshold > 1 ||
+            c.max_depth < 0 || c.max_depth > MAX_DEPTH_LIMIT || c.lookahead_width <= 0 ||
+            c.brtc_entries <= 0 || c.mht_entries <= 0 || c.filter_init < 0 || c.filter_init > 7 ||
+            c.filter_threshold < 0 || c.shadow < 0 || c.shadow > 2 ||
+            (c.predictor != LookaheadPredictor::Oracle && c.predictor != LookaheadPredictor::Tournament &&
+             c.predictor != LookaheadPredictor::Core) ||
+            ((c.predictor == LookaheadPredictor::Core || c.shadow) && !core_lookahead) ||
+            (c.shadow && c.predictor != LookaheadPredictor::Oracle))
+            throw std::invalid_argument("invalid B-Fetch configuration");
+        if ((c.probe_period == 0 && c.probe_phase != 0) ||
+            (c.probe_period != 0 && c.probe_phase >= c.probe_period))
+            throw std::invalid_argument("invalid retry phase");
+        if (c.shadow && !core_lookahead->supports_isolated_observation())
+            throw std::invalid_argument("shadow scoring requires an observer-isolated predictor adapter");
+        if (walk && (mode == LookaheadPredictor::Core || shadow)) core->end();
+        *this = BFetch{};
+        training = c.training_policy;
+        registers = c.registers;
         mode = c.predictor;
         conf_threshold = c.conf_threshold;
-        depth_limit = std::min(c.max_depth, MAX_DEPTH_LIMIT);
-        la_width = std::max(c.lookahead_width, 1);
+        depth_limit = c.max_depth;
+        la_width = c.lookahead_width;
         use_filter = c.per_load_filter;
         filter_init = c.filter_init;
         filter_threshold = c.filter_threshold;
         probe_period = c.probe_period;
+        initial_probe_phase = probe_phase = c.probe_phase;
         shadow = c.shadow != 0 && c.predictor == LookaheadPredictor::Oracle && core_lookahead != nullptr;
         shadow_fresh = shadow && c.shadow == 2;
-        for (auto &t : filter) t.fill(static_cast<uint8_t>(std::min(c.filter_init, 7)));
+        for (auto &t : filter) t.fill(static_cast<uint8_t>(c.filter_init));
         brtc.assign(c.brtc_entries, BrTCEntry{});
         mht.assign(c.mht_entries, MHTEntry{});
         core = core_lookahead;
     }
 
+    BFetchTrainingPolicy training_policy() const { return training; }
+
     // ---------------------------------------------------------------- core pipeline hooks
 
-    // A value produced by an instruction: becomes visible in the ARF at `ready`, its execute cycle.
+    // Called at writeback. An older instruction completing late cannot overwrite a
+    // younger architecturally visible value. Pending writes live in the core window.
     void record_write(uint64_t reg, uint64_t seq, uint64_t value, uint64_t ready)
     {
-        if (reg >= 32) return;   // only integer registers form load addresses
-        arf_head[reg] = (arf_head[reg] + 1) % ARF_DEPTH;
-        arf[reg][arf_head[reg]] = {seq, value, ready};
-        arf_count[reg] = std::min(arf_count[reg] + 1, ARF_DEPTH);
+        if (reg >= arf.size()) return;
+        auto &slot = arf[reg];
+        if (!slot || seq > slot->seq) slot = RegWrite{seq, value, ready};
+    }
+
+    // The driver visits every modeled cycle that has work, after writebacks,
+    // retirement and feedback, before decode and prefetch issue.
+    uint64_t next_event_cycle() const
+    {
+        return std::min({walk ? walk->next_cycle : MAX_CYCLE,
+                         lookups.empty() ? MAX_CYCLE : lookups.front().cycle,
+                         candidates.empty() ? MAX_CYCLE : candidates.front().cycle});
+    }
+
+    void tick(uint64_t now)
+    {
+        if (next_event_cycle() < now)
+            throw std::logic_error("B-Fetch stage skipped its modeled cycle");
+        while (!candidates.empty() && candidates.front().cycle == now) {
+            auto &c = candidates.front();
+            candidate(c.block, c.pc, now, c.truth.get(), c.unknown);
+            candidates.pop_front();
+        }
+        while (!lookups.empty() && lookups.front().cycle == now) {
+            lookup(lookups.front());
+            lookups.pop_front();
+        }
+        if (walk && walk->next_cycle == now) advance_walk(now);
     }
 
     // A branch reaches decode at `decode_cycle`. recs[0] is this branch, recs[1..] the true
     // branches after it. Starts a lookahead if the engine is idle. Call before the branch
     // predictors are updated with this branch.
+    using TraceContext = std::shared_ptr<const std::deque<BranchRecord>>;
+
     void on_branch_decode(const std::deque<BranchRecord> &recs, uint64_t decode_cycle)
     {
+        const size_t count = std::min(recs.size(), static_cast<size_t>(std::max(depth_limit, 1)));
+        on_branch_decode(std::make_shared<const std::deque<BranchRecord>>(
+                             recs.begin(), recs.begin() + count), decode_cycle);
+    }
+
+    void on_branch_decode(TraceContext recs, uint64_t decode_cycle)
+    {
+        if (!recs || recs->empty()) throw std::invalid_argument("missing B-Fetch initiating branch");
         // The paper reads RegVal into the MHT from the ARF as the branch goes by. Offsets learned
         // against that value absorb how far the ARF lags behind fetch, and the lookahead reads
         // the same lagging ARF, so the lag cancels out.
@@ -186,31 +273,59 @@ public:
         for (int r = 0; r < 32; r++) s.valid[r] = read_arf(r, decode_cycle, s.value[r]);
         decode_snaps.push_back(s);
 
-        if (decode_cycle >= engine_free_cycle)
-            run_lookahead(recs, decode_cycle);
+        if (!walk && decode_cycle >= engine_free_cycle)
+            start_walk(std::move(recs), decode_cycle);
         else
             ++stat_engine_busy;
     }
 
-    // After the core's predictor has handled the branch: train the tournament predictor, the
-    // confidence estimator and the target table, as the main pipeline would at fetch.
-    void on_branch_fetch(const BranchRecord &b, bool core_correct)
+    // Width and history can leave several dynamic instances of the same PC in flight.
+    // Save precisely the choices, indices and confidence level observed at prediction.
+    void on_branch_prediction(uint64_t seq, uint64_t pc, bool cond, bool indirect)
     {
+        BranchSample sample{};
+        sample.seq = seq;
+        sample.pc = pc;
+        if (cond) {
+            sample.direction = tournament.observe(ghist, tournament.local_history(pc));
+            sample.confidence = confidence.observe(pc, ghist);
+        }
+        uint64_t target;
+        if (indirect && btb_lookup(pc, target)) sample.target = target;
+        predictions.push_back(sample);
+    }
+
+    void train_branch(uint64_t seq, uint64_t pc, uint64_t target, bool taken, InstClass cls, bool vote)
+    {
+        BranchRecord r;
+        r.pc = pc;
+        r.next_pc = target;
+        r.taken = taken;
+        r.cond = is_cond_br(cls);
+        r.indirect = is_uncond_ind_br(cls);
+        on_branch_resolve(seq, r, vote == taken);
+    }
+
+    // The configured in-order publication point consumes each fetch sample once.
+    void on_branch_resolve(uint64_t seq, const BranchRecord &b, bool core_correct)
+    {
+        if (predictions.empty() || predictions.front().seq != seq || predictions.front().pc != b.pc)
+            throw std::logic_error("B-Fetch prediction and resolution differ");
+        const auto sample = predictions.front();
+        predictions.pop_front();
         if (b.cond) {
-            const bool tp = tournament.predict(ghist, tournament.local_history(b.pc));
+            const bool tournament_correct = sample.direction.chosen == b.taken;
             ++stat_tournament_cond;
-            stat_tournament_correct += (tp == b.taken);
+            stat_tournament_correct += tournament_correct;
             const bool correct = mode == LookaheadPredictor::Oracle ? true
-                               : mode == LookaheadPredictor::Tournament ? (tp == b.taken)
-                               : core_correct;
-            confidence.update(b.pc, ghist, correct);
-            tournament.update(b.pc, ghist, b.taken);
+                               : mode == LookaheadPredictor::Tournament ? tournament_correct : core_correct;
+            confidence.update(sample.confidence, correct);
+            tournament.update(b.pc, sample.direction, b.taken);
             ghist = (ghist << 1) | b.taken;
         }
         if (b.indirect) {
-            uint64_t t;
             ++indirect_total;
-            indirect_correct += btb_lookup(b.pc, t) && t == b.next_pc;
+            indirect_correct += sample.target && *sample.target == b.next_pc;
         }
         if (b.taken) btb_update(b.pc, b.next_pc);
     }
@@ -240,11 +355,29 @@ public:
     }
 
     // Feedback from the L1D about a block B-Fetch prefetched for `load_pc`.
-    void filter_feedback(uint64_t load_pc, bool useful)
+    void filter_feedback(uint64_t load_pc, bool useful, bool probe = false, [[maybe_unused]] uint64_t cycle = 0)
     {
+        if (probe) {
+            stat_probe_useful += useful;
+            stat_probe_unused += !useful;
+        }
+        // Cache ownership is typed. A B-Fetch load at PC zero is a known owner.
+        int before = 0, after = 0;
         for (int t = 0; t < 3; t++) {
             uint8_t &c = filter[t][filter_index(load_pc, t)];
+            before += c;
             c = useful ? std::min<uint8_t>(c + 1, 7) : (c > 0 ? c - 1 : 0);
+            after += c;
+        }
+        if (probe) {
+            stat_probe_increased += after > before;
+            stat_probe_decreased += after < before;
+            if (before < filter_threshold && after >= filter_threshold) {
+                ++stat_probe_recovered;
+                if (recovered_pcs.insert(load_pc).second)
+                    awaiting_allowed.insert(load_pc);
+            }
+            stat_probe_suppressed += before >= filter_threshold && after < filter_threshold;
         }
     }
 
@@ -253,7 +386,16 @@ public:
     // A prefetch may take any free load/store slot up to PF_AGE_LIMIT cycles after it was made,
     // including cycles in which fetch was stalled; the drain loop drops it after that.
     uint64_t last_issue_cycle(const Prefetch &p) const { return p.cycle_generated + PF_AGE_LIMIT; }
-    void drop(const Prefetch &) { ++stat_dropped_old; --stat_issued; }
+    void drop(const Prefetch &p)
+    {
+        // An enqueue that never reaches the cache cannot suppress a later retry.
+        for (auto &slot : recent)
+            if (slot == p.address) slot.reset();
+        ++stat_dropped_old;
+        --stat_issued;
+        stat_probe_expired += p.probe;
+        stat_probe_issued -= p.probe;
+    }
 
     bool issue(Prefetch &p, uint64_t cycle)
     {
@@ -261,6 +403,7 @@ public:
             p = queue.front();
             queue.pop_front();
             ++stat_issued;
+            stat_probe_issued += p.probe;
             return true;
         }
         return false;
@@ -270,16 +413,57 @@ public:
     {
         ++stat_put_back;
         --stat_issued;
+        stat_probe_put_back += p.probe;
+        stat_probe_issued -= p.probe;
         queue.push_front(p);
     }
 
     uint64_t get_oldest_pf_cycle() const { return queue.empty() ? MAX_CYCLE : queue.front().cycle_generated; }
 
+    Config configuration() const
+    {
+        Config c;
+        c.predictor = mode;
+        c.training_policy = training_policy();
+        c.conf_threshold = conf_threshold;
+        c.max_depth = depth_limit;
+        c.brtc_entries = static_cast<int>(brtc.size());
+        c.mht_entries = static_cast<int>(mht.size());
+        c.lookahead_width = la_width;
+        c.per_load_filter = use_filter;
+        c.filter_init = filter_init;
+        c.filter_threshold = filter_threshold;
+        c.probe_period = probe_period;
+        c.probe_phase = initial_probe_phase;
+        c.shadow = shadow_fresh ? 2 : static_cast<int>(shadow);
+        return c;
+    }
+
+    // These sets observe only recoveries and subsequent passes within the ROI.
+    void begin_recovery_window() { recovered_pcs.clear(); awaiting_allowed.clear(); }
+    uint64_t recovered_count() const { return recovered_pcs.size(); }
+    uint64_t later_allowed_count() const { return recovered_pcs.size() - awaiting_allowed.size(); }
+    uint64_t retry_phase() const { return probe_phase; }
+    uint64_t pending_probes() const {
+        return std::count_if(queue.begin(), queue.end(), [](const Prefetch &p) { return p.probe; });
+    }
+    uint64_t putbacks() const { return stat_put_back; }
+    std::map<std::string, uint64_t> cumulative_metrics() const {
+        const uint64_t blocked = stat_filtered + stat_probes;
+        return {{"bfetch_issued", stat_issued}, {"blocked_candidates", blocked},
+                {"retry_opportunities", probe_period ? blocked : 0},
+                {"retry_eligible", stat_probes}, {"retry_recent_duplicates", stat_probe_dup_recent},
+                {"retry_queue_duplicates", stat_probe_dup_queue}, {"retry_queue_full", stat_probe_queue_full},
+                {"retry_queued", stat_probe_queued}, {"retry_expired", stat_probe_expired},
+                {"retry_issued", stat_probe_issued}, {"retry_ldst_putbacks", stat_probe_put_back},
+                {"retry_useful", stat_probe_useful}, {"retry_unused", stat_probe_unused}};
+    }
+
     void print_stats() const
     {
         const double la = std::max<uint64_t>(stat_lookaheads, 1);
         printf("BFETCH_LOOKAHEAD_PREDICTOR = %s\n", mode == LookaheadPredictor::Oracle ? "oracle" : mode == LookaheadPredictor::Tournament ? "tournament" : "core");
-        printf("BFETCH_CONF_THRESHOLD = %.2f\n", conf_threshold);
+        printf("BFETCH_CONF_THRESHOLD = %.17g\n", conf_threshold);
         printf("BFETCH_MAX_DEPTH = %d\n", depth_limit);
         printf("BFETCH_BRTC_ENTRIES = %zu\n", brtc.size());
         printf("BFETCH_MHT_ENTRIES = %zu\n", mht.size());
@@ -287,7 +471,7 @@ public:
         printf("BFETCH_PER_LOAD_FILTER = %d\n", use_filter ? 1 : 0);
         printf("BFETCH_FILTER_INIT = %d\n", filter_init);
         printf("BFETCH_FILTER_THRESHOLD = %d\n", filter_threshold);
-        printf("BFETCH_PROBE_PERIOD = %d\n", probe_period);
+        printf("BFETCH_PROBE_PERIOD = %lu\n", probe_period);
         printf("Lookaheads started :%lu\n", stat_lookaheads);
         printf("Branches skipped while engine busy :%lu\n", stat_engine_busy);
         printf("Avg lookahead depth :%.3f\n", stat_depth_sum / la);
@@ -314,8 +498,16 @@ public:
         }
         printf("Blocks visited on true path :%lu\n", stat_onpath_blocks);
         printf("Blocks visited off true path :%lu\n", stat_offpath_blocks);
+        printf("Blocks without trace truth :%lu\n", stat_unknown_blocks);
         printf("MHT misses :%lu\n", stat_mht_miss);
         printf("Register values not yet available :%lu\n", stat_arf_unavailable);
+        printf("B-Fetch walk active at measurement end :%d\n", walk.has_value());
+        printf("B-Fetch block lookups pending at measurement end :%zu\n", lookups.size());
+        printf("B-Fetch candidates pending at measurement end :%zu\n", candidates.size());
+        printf("B-Fetch queue occupancy at measurement end :%zu\n", queue.size());
+        printf("Retry queue occupancy at measurement end :%zu\n",
+               static_cast<size_t>(std::count_if(queue.begin(), queue.end(), [](const Prefetch &p) { return p.probe; })));
+        printf("Candidates without trace truth :%lu\n", stat_unknown_candidates);
         printf("Prefetch candidates :%lu\n", stat_candidates);
         printf("Candidates on true path :%lu\n", stat_onpath_candidates);
         printf("Candidates on true path with correct address :%lu\n", stat_onpath_correct);
@@ -332,6 +524,25 @@ public:
         printf("Prefetches issued :%lu\n", stat_issued);
         printf("Prefetches dropped, too old :%lu\n", stat_dropped_old);
         printf("Prefetches delayed by LDST contention :%lu\n", stat_put_back);
+        const uint64_t blocked = stat_filtered + stat_probes;
+        printf("Retry blocked candidates :%lu\n", blocked);
+        printf("Retry opportunities :%lu\n", probe_period ? blocked : 0);
+        printf("Retry eligible :%lu\n", stat_probes);
+        printf("Retry recent duplicates :%lu\n", stat_probe_dup_recent);
+        printf("Retry queue duplicates :%lu\n", stat_probe_dup_queue);
+        printf("Retry queue full :%lu\n", stat_probe_queue_full);
+        printf("Retry queued :%lu\n", stat_probe_queued);
+        printf("Retry issued :%lu\n", stat_probe_issued);
+        printf("Retry expired :%lu\n", stat_probe_expired);
+        printf("Retry LDST putbacks :%lu\n", stat_probe_put_back);
+        printf("Retry useful :%lu\n", stat_probe_useful);
+        printf("Retry unused evictions :%lu\n", stat_probe_unused);
+        printf("Retry score increases :%lu\n", stat_probe_increased);
+        printf("Retry score decreases :%lu\n", stat_probe_decreased);
+        printf("Retry blocked to allowed :%lu\n", stat_probe_recovered);
+        printf("Retry allowed to blocked :%lu\n", stat_probe_suppressed);
+        printf("Retry recovered PCs :%zu\n", recovered_pcs.size());
+        printf("Retry recovered PCs later allowed :%zu\n", recovered_pcs.size() - awaiting_allowed.size());
         printf("Tournament cond branches :%lu\n", stat_tournament_cond);
         printf("Tournament cond correct :%lu\n", stat_tournament_correct);
     }
@@ -342,8 +553,8 @@ private:
         bool valid = false;
         uint8_t reg = 0;
         uint64_t load_pc = 0;     // first load seen using this register in the block (indexes the filter)
-        int64_t offset = 0;       // address minus register value at the block's leading branch
-        int64_t loop_delta = 0;   // address change between consecutive executions of that load
+        uint64_t offset = 0;       // address minus register value at the block's leading branch
+        uint64_t loop_delta = 0;   // address change between consecutive executions of that load
         uint64_t last_ea = 0;
         uint8_t pos_patt = 0;     // further blocks touched by other loads off this register, +1..+5
         uint8_t neg_patt = 0;     // and -1..-5
@@ -359,22 +570,32 @@ private:
     bool use_filter = true;
     int filter_init = 2;
     int filter_threshold = FILTER_THRESHOLD;
-    int probe_period = 0;
+    uint64_t probe_period = 0;
     CoreLookahead *core = nullptr;
+    BFetchTrainingPolicy training = BFetchTrainingPolicy::Retirement;
+    WalkRegisterInputs registers;
 
+    struct BranchSample {
+        uint64_t seq, pc;
+        TournamentPredictor::Prediction direction;
+        PathConfidence::Observation confidence;
+        std::optional<uint64_t> target;
+    };
+    std::deque<BranchSample> predictions;
     TournamentPredictor tournament;
     PathConfidence confidence;
     uint64_t ghist = 0;
     uint64_t indirect_total = 0, indirect_correct = 0;
-    std::array<std::pair<uint64_t, uint64_t>, BTB_ENTRIES> btb{};
+    struct Target { uint64_t pc, target; };
+    std::array<std::optional<Target>, BTB_ENTRIES> btb{};
 
     std::vector<BrTCEntry> brtc;
     std::vector<MHTEntry> mht;
     std::array<std::array<uint8_t, FILTER_ENTRIES>, 3> filter;
-    uint64_t probe_counter = 0;
+    uint64_t initial_probe_phase = 0;
+    uint64_t probe_phase = 0;   // number of blocked candidates since last eligibility
 
-    std::array<std::array<RegWrite, ARF_DEPTH>, 32> arf{};
-    std::array<int, 32> arf_head{}, arf_count{};
+    std::array<std::optional<RegWrite>, 32> arf{};
 
     // Commit-order learning state: ARF contents at the decode of every branch still in flight,
     // and those of the branch that leads the block now committing.
@@ -383,9 +604,33 @@ private:
     uint64_t bb_key_cur = 0, prev_key = 0;
     bool bb_valid = false, have_prev_branch = false;
 
+    using TruthLoads = std::vector<std::pair<uint64_t, uint64_t>>;
+    using TruthView = std::shared_ptr<const TruthLoads>;
+    struct Walk {
+        TraceContext truth;
+        uint64_t next_cycle, ghist, pc;
+        bool cond, indirect;
+        bool on_path = true;
+        double confidence = 1.0;
+        int depth = 0, onpath_depth = 0;
+        std::optional<TournamentPredictor::LocalHistory> local;
+        uint64_t id = 0;
+        std::array<uint64_t, MAX_DEPTH_LIMIT> keys{};
+    };
+    struct BlockLookup {
+        uint64_t cycle, key;
+        int visits;
+        TruthView truth;
+        bool unknown;
+        uint64_t walk_id, block_pc, depth;
+    };
+    struct Candidate { uint64_t cycle, block, pc; TruthView truth; bool unknown; };
+    std::optional<Walk> walk;
+    std::deque<BlockLookup> lookups;
+    std::deque<Candidate> candidates;
     uint64_t engine_free_cycle = 0;
     std::deque<Prefetch> queue;
-    std::array<uint64_t, RECENT_PF_ENTRIES> recent{};
+    std::array<std::optional<uint64_t>, RECENT_PF_ENTRIES> recent{};
     int recent_next = 0;
 
     uint64_t stat_lookaheads = 0, stat_engine_busy = 0, stat_depth_sum = 0, stat_onpath_depth_sum = 0;
@@ -397,11 +642,19 @@ private:
     // Shadow mode: the core predictor's read-only predictions along the oracle's true path.
     bool shadow = false, shadow_fresh = false;
     std::array<uint64_t, MAX_DEPTH_LIMIT + 1> stat_shadow_d{}, stat_shadow_correct_d{};
+    uint64_t stat_unknown_blocks = 0, stat_unknown_candidates = 0;
     uint64_t stat_mht_miss = 0, stat_arf_unavailable = 0, stat_candidates = 0, stat_onpath_candidates = 0;
     uint64_t stat_onpath_correct = 0, stat_offpath_candidates = 0, stat_filtered = 0, stat_probes = 0;
     uint64_t stat_onpath_primary = 0, stat_primary_exact = 0, stat_primary_near = 0;
     uint64_t stat_dup_recent = 0, stat_dup_queue = 0, stat_queue_full = 0, stat_queued = 0, stat_issued = 0;
     uint64_t stat_dropped_old = 0, stat_put_back = 0, stat_tournament_cond = 0, stat_tournament_correct = 0;
+
+    // Measurement only. Neither per-PC set supplies input to the predictor, filter or queue.
+    uint64_t stat_probe_dup_recent = 0, stat_probe_dup_queue = 0, stat_probe_queue_full = 0;
+    uint64_t stat_probe_queued = 0, stat_probe_issued = 0, stat_probe_expired = 0, stat_probe_put_back = 0;
+    uint64_t stat_probe_useful = 0, stat_probe_unused = 0, stat_probe_increased = 0, stat_probe_decreased = 0;
+    uint64_t stat_probe_recovered = 0, stat_probe_suppressed = 0;
+    std::unordered_set<uint64_t> recovered_pcs, awaiting_allowed;
 
     // A basic block is named by the branch that leads to it and that branch's outcome,
     // as in the paper's hash of branch PC, direction and target.
@@ -420,12 +673,12 @@ private:
     bool btb_lookup(uint64_t pc, uint64_t &target) const
     {
         const auto &e = btb[(pc >> 2) % BTB_ENTRIES];
-        if (e.first != pc) return false;
-        target = e.second;
+        if (!e || e->pc != pc) return false;
+        target = e->target;
         return true;
     }
 
-    void btb_update(uint64_t pc, uint64_t target) { btb[(pc >> 2) % BTB_ENTRIES] = {pc, target}; }
+    void btb_update(uint64_t pc, uint64_t target) { btb[(pc >> 2) % BTB_ENTRIES] = Target{pc, target}; }
 
     double indirect_probability() const { return (indirect_correct + 1.0) / (indirect_total + 2.0); }
 
@@ -455,11 +708,11 @@ private:
             m.valid = true;
             m.key = bb_key_cur;
         }
-        const int64_t offset = static_cast<int64_t>(ea - reg_val);
+        const uint64_t offset = ea - reg_val;
         for (auto &r : m.regs) {
             if (!r.valid || r.reg != reg) continue;
             if (r.load_pc == load_pc) {
-                r.loop_delta = static_cast<int64_t>(ea - r.last_ea);
+                r.loop_delta = ea - r.last_ea;
                 r.last_ea = ea;
                 r.offset = offset;
             } else {
@@ -489,12 +742,9 @@ private:
     bool read_arf(uint64_t reg, uint64_t cycle, uint64_t &value) const
     {
         if (reg == ZERO_REG) { value = 0; return true; }
-        if (reg >= 32) return false;
-        for (int i = 0; i < arf_count[reg]; i++) {
-            const RegWrite &w = arf[reg][(arf_head[reg] - i + ARF_DEPTH) % ARF_DEPTH];
-            if (w.ready <= cycle) { value = w.value; return true; }
-        }
-        return false;
+        if (reg >= arf.size() || !arf[reg] || arf[reg]->ready > cycle) return false;
+        value = arf[reg]->value;
+        return true;
     }
 
     bool filter_allows(uint64_t load_pc) const
@@ -504,47 +754,69 @@ private:
         return sum >= filter_threshold;
     }
 
-    using TruthLoads = std::vector<std::pair<uint64_t, uint64_t>>;
-
-    void candidate(uint64_t block, uint64_t load_pc, uint64_t cycle, const TruthLoads *truth)
+    void candidate(uint64_t block, uint64_t load_pc, uint64_t cycle, const TruthLoads *truth, bool unknown = false)
     {
         ++stat_candidates;
         if (truth) {   // does any load of that block instance touch this 64B block?
             ++stat_onpath_candidates;
             stat_onpath_correct += std::any_of(truth->begin(), truth->end(), [block](const auto &l) { return (l.second & ~63ull) == block; });
+        } else if (unknown) {
+            ++stat_unknown_candidates;
         } else {
             ++stat_offpath_candidates;
         }
+        bool probe = false;
         if (use_filter && !filter_allows(load_pc)) {
-            // The paper does not say how a blocked load comes back, so by default it stays blocked.
-            // probe_period > 0 is an experiment, not part of the design: one blocked candidate in N
-            // still goes out, so a blocked load can earn its way back. Runs v1 and v2 used 16 and 64.
-            if (probe_period == 0 || (++probe_counter % probe_period) != 0) { ++stat_filtered; return; }
+            // The Nth blocked candidate consumes its turn even if a later queue or resource check fails.
+            if (probe_period == 0 || ++probe_phase != probe_period) { ++stat_filtered; return; }
+            probe_phase = 0;
+            probe = true;
             ++stat_probes;
+        } else if (!awaiting_allowed.empty()) {
+            awaiting_allowed.erase(load_pc);
         }
-        if (std::find(recent.begin(), recent.end(), block) != recent.end()) { ++stat_dup_recent; return; }
-        if (std::any_of(queue.begin(), queue.end(), [block](const Prefetch &q) { return q.address == block; })) { ++stat_dup_queue; return; }
-        if (queue.size() >= PF_QUEUE_ENTRIES) { ++stat_queue_full; return; }
+        if (std::find(recent.begin(), recent.end(), block) != recent.end()) {
+            ++stat_dup_recent;
+            stat_probe_dup_recent += probe;
+            return;
+        }
+        if (std::any_of(queue.begin(), queue.end(), [block](const Prefetch &q) { return q.address == block; })) {
+            ++stat_dup_queue;
+            stat_probe_dup_queue += probe;
+            return;
+        }
+        if (queue.size() >= PF_QUEUE_ENTRIES) {
+            ++stat_queue_full;
+            stat_probe_queue_full += probe;
+            return;
+        }
         Prefetch p{block, cycle};
         p.pc = load_pc;
-        // Lookaheads produce non-decreasing cycles, but keep the queue sorted regardless.
-        auto pos = std::upper_bound(queue.begin(), queue.end(), cycle, [](uint64_t c, const Prefetch &q) { return c < q.cycle_generated; });
-        queue.insert(pos, p);
+        p.probe = probe;
+        stat_probe_queued += probe;
+        queue.push_back(p);   // chronological stage dispatch, stable within the group
         recent[recent_next] = block;
         recent_next = (recent_next + 1) % RECENT_PF_ENTRIES;
         ++stat_queued;
     }
 
     // Register Lookup and Prefetch Calculate stages for one predicted block (equation 3).
-    void generate(uint64_t key, int loop_cnt, uint64_t lookup_cycle, uint64_t gen_cycle, const TruthLoads *truth)
+    void lookup(const BlockLookup &request)
     {
+        const auto &[lookup_cycle, key, loop_cnt, truth, unknown, walk_id, block_pc, depth] = request;
+        auto latch = [&](uint64_t block, uint64_t pc) {
+            candidates.push_back({lookup_cycle + 1, block, pc, truth, unknown});
+        };
         const MHTEntry &m = mht[key % mht.size()];
         if (!m.valid || m.key != key) { ++stat_mht_miss; return; }
         for (const auto &r : m.regs) {
             if (!r.valid) continue;
             uint64_t base;
-            if (!read_arf(r.reg, lookup_cycle, base)) { ++stat_arf_unavailable; continue; }
-            const uint64_t addr = base + r.offset + static_cast<int64_t>(loop_cnt) * r.loop_delta;
+            const auto projection = registers.bfetch && r.reg != ZERO_REG
+                ? registers.bfetch->lookup({walk_id, block_pc, depth, lookup_cycle, r.reg}) : std::nullopt;
+            if (projection) base = projection->value;
+            else if (!read_arf(r.reg, lookup_cycle, base)) { ++stat_arf_unavailable; continue; }
+            const uint64_t addr = base + r.offset + static_cast<uint64_t>(loop_cnt) * r.loop_delta;
             const uint64_t block = addr & ~63ull;
             if (truth) {   // compare with the real address of the same load in that block instance
                 const auto it = std::find_if(truth->begin(), truth->end(), [&r](const auto &l) { return l.first == r.load_pc; });
@@ -555,99 +827,105 @@ private:
                     stat_primary_near += dist >= -4 && dist <= 4;
                 }
             }
-            candidate(block, r.load_pc, gen_cycle, truth);
+            latch(block, r.load_pc);
             for (int d = 1; d <= 5; d++) {
-                if ((r.pos_patt >> (d - 1)) & 1) candidate(block + 64 * d, r.load_pc, gen_cycle, truth);
-                if ((r.neg_patt >> (d - 1)) & 1) candidate(block - 64 * d, r.load_pc, gen_cycle, truth);
+                if ((r.pos_patt >> (d - 1)) & 1) latch(block + 64 * d, r.load_pc);
+                if ((r.neg_patt >> (d - 1)) & 1) latch(block - 64 * d, r.load_pc);
             }
         }
     }
 
-    // Branch Lookahead stage: one branch per cycle from the decoded branch, until the path
-    // confidence falls below the threshold.
-    void run_lookahead(const std::deque<BranchRecord> &recs, uint64_t start_cycle)
+    void start_walk(TraceContext truth, uint64_t cycle)
     {
         ++stat_lookaheads;
         if (mode == LookaheadPredictor::Core || shadow) core->begin();
-        uint64_t la_ghist = ghist;
-        std::array<std::pair<uint64_t, uint16_t>, MAX_DEPTH_LIMIT> local_spec;   // speculative local histories
-        int n_local = 0;
-        std::array<uint64_t, MAX_DEPTH_LIMIT> keys;
-        int n_keys = 0;
+        const auto &first = truth->front();
+        walk.emplace(Walk{std::move(truth), cycle, ghist, first.pc, first.cond, first.indirect});
+        walk->id = stat_lookaheads;
+        if (mode == LookaheadPredictor::Tournament) walk->local = tournament.local_histories();
+        advance_walk(cycle);
+    }
 
-        uint64_t pc = recs.front().pc;
-        bool cond = recs.front().cond, indirect = recs.front().indirect;
-        double conf = 1.0;
-        bool on_path = true;
-        int depth = 0, onpath_depth = 0;
-        Stop reason = StopMaxDepth;
+    void finish_walk(Stop reason, uint64_t cycle)
+    {
+        ++stat_stop[reason];
+        stat_depth_sum += walk->depth;
+        stat_onpath_depth_sum += walk->onpath_depth;
+        if (mode == LookaheadPredictor::Core || shadow) core->end();
+        walk.reset();
+        engine_free_cycle = cycle + 1;
+    }
 
-        while (depth < depth_limit) {
-            const BranchRecord *truth = (on_path && static_cast<size_t>(depth) < recs.size()) ? &recs[depth] : nullptr;
-            if (truth && truth->pc != pc) { on_path = false; truth = nullptr; }   // the BrTC led off the true path
-            if (mode == LookaheadPredictor::Oracle && !truth) { reason = StopOffPath; break; }
-            if (shadow_fresh && depth > 0)   // writes of the block the lookahead just crossed
-                for (const auto &w : recs[depth - 1].writes) core->set_reg(w.first, w.second);
+    void advance_walk(uint64_t cycle)
+    {
+        auto &w = *walk;
+        const auto &recs = *w.truth;
+        for (int lane = 0; lane < la_width && w.depth < depth_limit; lane++) {
+            const BranchRecord *truth = (w.on_path && static_cast<size_t>(w.depth) < recs.size()) ? &recs[w.depth] : nullptr;
+            if (truth && truth->pc != w.pc) { w.on_path = false; truth = nullptr; }   // the BrTC led off the true path
+            if (mode == LookaheadPredictor::Oracle && !truth) { finish_walk(StopOffPath, cycle); return; }
+            if (shadow_fresh && w.depth > 0)   // writes of the block the lookahead just crossed
+                for (const auto &write : recs[w.depth - 1].writes) core->set_observer_reg(write.first, write.second);
 
+            if (mode == LookaheadPredictor::Core || shadow)
+                core->register_inputs(registers.rbias, w.id, w.pc, w.depth, cycle);
             bool dir = true;
             double p = 1.0;
-            if (cond) {
+            if (w.cond) {
                 if (mode == LookaheadPredictor::Oracle) {
                     dir = truth->taken;
                     if (shadow) {
-                        ++stat_shadow_d[depth];
-                        stat_shadow_correct_d[depth] += (core->predict(pc) == truth->taken);
+                        ++stat_shadow_d[w.depth];
+                        stat_shadow_correct_d[w.depth] += (core->predict(w.pc) == truth->taken);
                     }
                 } else if (mode == LookaheadPredictor::Tournament) {
-                    uint16_t lh = tournament.local_history(pc);
-                    for (int i = n_local - 1; i >= 0; i--)
-                        if (local_spec[i].first == pc) { lh = local_spec[i].second; break; }
-                    dir = tournament.predict(la_ghist, lh);
-                    local_spec[n_local++] = {pc, static_cast<uint16_t>((lh << 1) | dir)};
+                    auto &lh = w.local.value()[TournamentPredictor::lht_index(w.pc)];
+                    dir = tournament.predict(w.ghist, lh);
+                    lh = TournamentPredictor::next_local(lh, dir);
                 } else {
-                    dir = core->predict(pc);
+                    dir = core->predict(w.pc);
                 }
-                if (mode != LookaheadPredictor::Oracle) p = confidence.probability(pc, la_ghist);
+                if (mode != LookaheadPredictor::Oracle) p = confidence.probability(w.pc, w.ghist);
                 if (truth) {
                     ++stat_la_cond;
                     stat_la_cond_correct += (dir == truth->taken);
-                    ++stat_la_cond_d[depth];
-                    stat_la_correct_d[depth] += (dir == truth->taken);
+                    ++stat_la_cond_d[w.depth];
+                    stat_la_correct_d[w.depth] += (dir == truth->taken);
                 }
             }
-            uint64_t target = pc + 4;
+            uint64_t target = w.pc + 4;
             if (dir) {
                 if (mode == LookaheadPredictor::Oracle) target = truth->next_pc;   // the oracle knows indirect targets too
-                else if (!btb_lookup(pc, target)) { reason = StopNoTarget; break; }
+                else if (!btb_lookup(w.pc, target)) { finish_walk(StopNoTarget, cycle); return; }
             }
-            if (indirect && mode != LookaheadPredictor::Oracle) p *= indirect_probability();
-            conf *= p;
-            if (conf < conf_threshold) { reason = StopConfidence; break; }
+            if (w.indirect && mode != LookaheadPredictor::Oracle) p *= indirect_probability();
+            w.confidence *= p;
+            if (w.confidence < conf_threshold) { finish_walk(StopConfidence, cycle); return; }
 
-            ++depth;
-            if (truth && truth->next_pc != target) { on_path = false; truth = nullptr; }
-            if (truth) { ++onpath_depth; ++stat_onpath_blocks; } else ++stat_offpath_blocks;
+            const bool unknown = w.on_path && !truth;
+            ++w.depth;
+            if (truth && truth->next_pc != target) { w.on_path = false; truth = nullptr; }
+            if (truth) { ++w.onpath_depth; ++stat_onpath_blocks; } else if (unknown) ++stat_unknown_blocks;
+            else ++stat_offpath_blocks;
 
-            const uint64_t key = bb_key(pc, target);
+            const uint64_t key = bb_key(w.pc, target);
             int loop_cnt = 0;
-            for (int i = 0; i < n_keys; i++) loop_cnt += keys[i] == key;
-            keys[n_keys++] = key;
-            // Lookahead finds this block in cycle start + (depth - 1) / width, Register Lookup
-            // reads the ARF one cycle later, Prefetch Calculate produces addresses one cycle after that.
-            const uint64_t found_cycle = start_cycle + (depth - 1) / la_width;
-            generate(key, loop_cnt, found_cycle + 1, found_cycle + 2, truth ? &truth->loads : nullptr);
+            for (int i = 0; i < w.depth - 1; i++) loop_cnt += w.keys[i] == key;
+            w.keys[w.depth - 1] = key;
+            TruthView loads;
+            if (truth) loads = TruthView(w.truth, &truth->loads);
+            lookups.push_back({cycle + 1, key, loop_cnt, std::move(loads), unknown,
+                               w.id, w.pc, static_cast<uint64_t>(w.depth - 1)});
 
             const BrTCEntry *e = brtc_lookup(key);
-            if (!e) { reason = StopBrTCMiss; break; }
-            if (cond) la_ghist = (la_ghist << 1) | dir;
-            if (mode == LookaheadPredictor::Core || shadow) core->push(pc, cond, indirect, dir, target);
-            pc = e->next_pc;
-            cond = e->next_cond;
-            indirect = e->next_indirect;
+            if (!e) { finish_walk(StopBrTCMiss, cycle); return; }
+            if (w.cond) w.ghist = (w.ghist << 1) | dir;
+            if (mode == LookaheadPredictor::Core || shadow) core->push(w.pc, w.cond, w.indirect, dir, target);
+            w.pc = e->next_pc;
+            w.cond = e->next_cond;
+            w.indirect = e->next_indirect;
         }
-        ++stat_stop[reason];
-        stat_depth_sum += depth;
-        stat_onpath_depth_sum += onpath_depth;
-        engine_free_cycle = start_cycle + std::max((depth + la_width - 1) / la_width, 1);
+        if (w.depth == depth_limit) finish_walk(StopMaxDepth, cycle);
+        else w.next_cycle = cycle + 1;
     }
 };

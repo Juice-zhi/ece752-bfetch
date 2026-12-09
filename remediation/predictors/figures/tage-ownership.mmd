@@ -1,0 +1,24 @@
+flowchart TB
+  A["Fetch history · folds · loop · seed"]
+  C["Branch checkpoint + loop event"]
+  S["Fetch / training scratch"]
+  T["Bimodal · tagged · SC tables"]
+  W["Walk history · folds · loop · seed"]
+  P["Walk lookup scratch"]
+  F["Conditional fetch"]
+  U["Architectural resolution"]
+  B["Private begin"]
+  L["Private predict and push"]
+  F -->|snapshot| C
+  F -->|advance| A
+  F -->|indices and votes| S
+  T -->|read| F
+  C -->|fetch history| U
+  U -->|train| T
+  U -->|repair and replay loop| A
+  A -->|copy| B
+  B --> W
+  W --> L
+  T -->|shared read| L
+  L -->|advance private state| W
+  L -->|votes and indices| P

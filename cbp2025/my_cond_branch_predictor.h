@@ -6,7 +6,7 @@
 struct SampleHist
 {
       uint64_t ghist;
-      bool tage_pred;
+      bool tage_pred = false;
       //
       SampleHist()
       {
@@ -27,6 +27,8 @@ class SampleCondPredictor
 
         void setup()
         {
+            active_hist = {};
+            pred_time_histories.clear();
         }
 
         void terminate()

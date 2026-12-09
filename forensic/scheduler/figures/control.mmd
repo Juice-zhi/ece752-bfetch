@@ -1,0 +1,13 @@
+flowchart TB
+  A["Simulator step · source readiness<br/>fetch + pipeline delay and ready registers"] -->|"demand issue"| B["ALU or LDST schedule"]
+  P["Queued prefetch<br/>stride or project B-Fetch"] -->|"LDST only, exact cycle"| B
+  B --> C{"Span exceeds depth?"}
+  C -->|"yes"| D["Resize to multiple of 256<br/>Copy old physical slot i to new slot i"]
+  D --> E["Select slot with cycle AND (depth minus 1)"]
+  C -->|"no"| E
+  E --> F{"Selected count below width?"}
+  F -->|"yes"| G["Increment count and return issue cycle"]
+  F -->|"no"| H["Try next cycle or return failure"]
+  G --> I["Demand latency, RF and retire time<br/>or prefetch issue and cache access"]
+  H --> J["Demand delay or prefetch putback / expiry"]
+  G -.->|"observation only"| K["Observer records every grant<br/>by absolute issue cycle"]

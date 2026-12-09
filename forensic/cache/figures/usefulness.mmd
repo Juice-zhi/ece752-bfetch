@@ -1,0 +1,9 @@
+flowchart TD
+    P["Marked prefetch allocates L1 line<br/>Owner PC and unused bit retained"] --> H["First demand tag match<br/>Consume bit, count useful, create positive"]
+    H --> L["Load requires bytes from cache<br/>Returned timestamp may enter load latency"]
+    H --> Q["Load obtains every byte from SQ<br/>Cache receives credit; load uses SQ timing"]
+    H --> S["Write-allocating store<br/>Positive created after step's drain hook"]
+    S --> E["EOF: cache count 1, filter count 0<br/>One appended load: delivered count 1"]
+    L --> F["Owner filter may cross threshold<br/>Useful count alone cannot give cycles saved"]
+    Q --> F
+    E --> F

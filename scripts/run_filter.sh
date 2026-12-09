@@ -3,6 +3,10 @@
 # bin/cbp_ft is a frozen copy of cbp2025/cbp with the filterthr and probe knobs.
 #   docker run --rm -v 'E:\ECE752-BFetch:/proj' cbp-dev bash /proj/scripts/run_filter.sh [jobs]
 # Several copies can run at once: a run whose .tmp file exists is left to the copy that started it.
+# Historical recipe. The old restart/coverage scheme cannot certify new results.
+echo "Archived batch driver. Use remediation/campaign/README.md for fresh runs." >&2
+exit 64
+
 set -euo pipefail
 JOBS=${1:-8}
 export OUT=/proj/results/filter

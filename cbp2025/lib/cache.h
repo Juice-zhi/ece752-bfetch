@@ -21,108 +21,114 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 // Author: Eric Rotenberg (ericro@ncsu.edu)
 
+#pragma once
 
-#include <algorithm>
-#include <deque>
-#include <utility>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <unordered_map>
 #include <vector>
 
-// Main memory bandwidth: one last-level block transfer every `period` cycles. A request takes
-// the first free transfer slot at or after it reaches memory. The simulator issues requests out
-// of time order, so slots are reserved individually rather than with a single "busy until" time.
+// One transfer start in each aligned bucket. LLC arrivals are chronological.
 class mem_bandwidth_t {
     uint64_t period;
-    uint64_t base_slot = 0;
-    std::deque<uint8_t> busy;   // busy[i] is slot base_slot + i
+    uint64_t next_slot = 0;
 public:
-    uint64_t requests = 0;
-    uint64_t queued_cycles = 0;
-
-    explicit mem_bandwidth_t(uint64_t cycles_per_block) : period(cycles_per_block) {}
-
-    uint64_t reserve(uint64_t cycle) {
-        uint64_t i = std::max(cycle / period, base_slot) - base_slot;
-        while (true) {
-            if (i >= busy.size()) busy.resize(i + 1, 0);
-            if (!busy[i]) break;
-            i++;
-        }
-        busy[i] = 1;
-        const uint64_t start = std::max(cycle, (base_slot + i) * period);
-        requests++;
-        queued_cycles += start - cycle;
-        return start;
-    }
-
-    // No request will arrive before `cycle` any more.
-    void advance(uint64_t cycle) {
-        const uint64_t slot = cycle / period;
-        while (base_slot < slot && !busy.empty()) { busy.pop_front(); base_slot++; }
-        base_slot = std::max(base_slot, slot);
-    }
+    uint64_t requests = 0, queued_cycles = 0;
+    uint64_t cycles_per_block() const { return period; }
+    explicit mem_bandwidth_t(uint64_t cycles_per_block);
+    uint64_t reserve(uint64_t cycle);
 };
 
-struct block_t {
-    bool valid;
-    //bool dirty;   // TO DO
-    uint64_t tag;
-    uint64_t timestamp;
-    uint64_t lru;
-    bool pf;        // brought in by a prefetch and not yet touched by a demand access
-    uint64_t pf_pc; // load the prefetch was made for (0 if unknown)
+enum class CacheAccess { Fetch, Load, ForwardedLoad, Store, Stride, BFetch };
+
+struct PrefetchFeedback {
+    uint64_t pc;
+    bool useful, probe;
+    uint64_t cycle, issue_cycle, address;
+    CacheAccess touch;  // demand kind for use, incoming fill kind for eviction
 };
-
-#define IsPow2(x)   (((x) & (x-1)) == 0)
-
-#define TAG(addr)   ((addr) >> (num_index_bits + num_offset_bits))
-#define INDEX(addr) (((addr) >> num_offset_bits) & index_mask)
 
 class cache_t {
-private:
-    block_t **C;
-    uint64_t num_index_bits;
-    uint64_t num_offset_bits;
-    uint64_t index_mask;
-    uint64_t assoc;
-
-    // latency to search this cache for requested block
-    uint64_t latency;
-
-    // pointer to next cache level if applicable
-    cache_t *next_level;
-
-    // main memory bandwidth limit, used by the last level only (nullptr: unlimited)
-    mem_bandwidth_t *mem_bw = nullptr;
-
-    // measurements
-    uint64_t accesses;
-    uint64_t pf_accesses;
-    uint64_t misses;
-    uint64_t pf_misses;
-
-    // Insert blocks brought in by prefetches at the LRU position instead of MRU, so an unused
-    // prefetch is the next victim in its set and displaces less useful data.
-    bool pf_fill_lru = false;
-
-    // Prefetch accounting, kept only where prefetches are targeted (the L1D).
-    bool track_pf = false;
-    uint64_t pf_useful = 0;     // prefetched block later touched by a demand access
-    uint64_t pf_late = 0;       // ... but the demand arrived before the block did
-    uint64_t pf_useless = 0;    // prefetched block evicted untouched
-    uint64_t pf_redundant = 0;  // prefetch for a block that was already present
-    uint64_t demand_lat_sum = 0;  // sum over demand accesses of (cycle the block is available - access cycle)
-    std::vector<std::pair<uint64_t, bool>> pf_feedback;   // (load pc, useful) events for B-Fetch's filter
-
-    void update_lru(uint64_t index, uint64_t mru_way);
-
 public:
-    cache_t(uint64_t size, uint64_t assoc, uint64_t blocksize, uint64_t latency, cache_t *next_level);
-    ~cache_t();
-    uint64_t access(uint64_t cycle, bool read, uint64_t addr, bool pf = false, uint64_t pf_pc = 0);
-    bool is_hit(uint64_t cycle, uint64_t addr) const;
-    void stats();
+    using Ready = std::function<void(uint64_t)>;
+    using Lookup = std::function<void(bool)>;  // true on resident tag hit
+
+    cache_t(uint64_t size, uint64_t assoc, uint64_t blocksize, uint64_t latency, cache_t *next);
+    cache_t(const cache_t &) = delete;
+    cache_t &operator=(const cache_t &) = delete;
+    void request(uint64_t cycle, uint64_t address, CacheAccess kind, uint64_t pc = 0,
+                 bool probe = false, Ready ready = {}, Lookup lookup = {});
+    void advance(uint64_t through);
+    uint64_t next_event_cycle() const;
+    bool is_resident(uint64_t address) const;
+    void stats() const;
+    struct Geometry { uint64_t bytes, ways, block_bytes, latency_cycles; };
+    Geometry geometry() const { return {lines.size() * blocksize, assoc, blocksize, latency}; }
+    bool prefetch_fill_lru() const { return pf_fill_lru; }
+    uint64_t buffered_probe_feedback() const;
     void enable_pf_tracking() { track_pf = true; }
     void set_mem_bandwidth(mem_bandwidth_t *bw) { mem_bw = bw; }
     void set_pf_fill_lru(bool lru) { pf_fill_lru = lru; }
-    std::vector<std::pair<uint64_t, bool>> take_pf_feedback() { std::vector<std::pair<uint64_t, bool>> f; f.swap(pf_feedback); return f; }
+    std::vector<PrefetchFeedback> take_pf_feedback();
+
+    struct Counts {
+        uint64_t accesses = 0, pf_accesses = 0, misses = 0, pf_misses = 0;
+        uint64_t merges = 0, pf_merges = 0;
+        uint64_t pf_useful = 0, pf_late = 0, pf_useless = 0, pf_redundant = 0;
+        uint64_t first_load = 0, first_store = 0, first_forwarded = 0;
+        uint64_t data_timely = 0, data_late = 0;
+        uint64_t probe_first_load = 0, probe_first_store = 0, probe_first_forwarded = 0;
+        uint64_t probe_data_timely = 0, probe_data_late = 0;
+        uint64_t memory_requests = 0, memory_read_bytes = 0, memory_wait_cycles = 0;
+        uint64_t probe_redundant = 0, probe_mem_requests = 0, probe_mem_wait = 0;
+        uint64_t demand_completed = 0, demand_lat_sum = 0, pending_lookups = 0, probe_pending_lookups = 0;
+    };
+    const Counts &counts() const { return count; }
+    size_t pending_fills() const { return pending.size(); }
+    uint64_t untouched_probes(bool resident) const;
+
+private:
+    struct Request {
+        uint64_t cycle, address;
+        CacheAccess kind;
+        uint64_t pc;
+        bool probe;
+    };
+    struct Owner {
+        Request first{};
+        bool touched = false;
+        bool data_claimed = false;
+    };
+    struct Line {
+        uint64_t block = 0;
+        size_t rank = 0;  // 0 is MRU
+        bool valid = false;
+        Owner owner;
+    };
+    struct Pending {
+        Owner owner;
+        std::vector<Ready> waiters;
+        bool merged_demand = false;
+    };
+    struct Timeline;
+    std::shared_ptr<Timeline> events;
+    cache_t *next_level;
+    unsigned level;
+    uint64_t blocksize, assoc, set_count, latency;
+    std::vector<Line> lines;
+    std::unordered_map<uint64_t, Pending> pending;
+    mem_bandwidth_t *mem_bw = nullptr;
+    bool pf_fill_lru = false, track_pf = false, log_events = false;
+    Counts count;
+    std::vector<PrefetchFeedback> feedback;
+
+    void trace(const char *event, uint64_t cycle, const Request &incoming,
+               const Request &owner, uint64_t service_cycle = 0) const;
+    size_t set_begin(uint64_t block) const;
+    void set_rank(size_t begin, size_t way, size_t rank);
+    void tag_lookup(uint64_t cycle, Request req, Ready ready, Lookup lookup);
+    void fill(uint64_t cycle, uint64_t block);
+    void observe(Owner &owner, const Request &req, uint64_t cycle, bool resident);
+    void record_feedback(const Owner &owner, bool useful, uint64_t cycle, CacheAccess touch);
 };

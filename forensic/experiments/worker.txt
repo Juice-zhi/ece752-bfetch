@@ -1,0 +1,19 @@
+$CondorVersion: 24.0.24 2026-09-24 BuildID: UW_Python_Wheel_Build $
+binary_sha256 989da17cab3dad553c370a8849a28645ebde2b9b10a9a2248beadf8ec5663a1e
+original_doc_static_sha256 575e6cba81b334280238a5ad2439a62c3fe20dd70a1e7b92aa8d0a08242afd8d
+trace_sha256 b0f1389085ff737b813b58e03950e45060df29e58cf1433b07f9556800edd810
+stock Submit.jobs validator: PASS
+args -b -N -B core -K brtc=4096,mht=2048,width=4 sample_int_trace.gz
+resources 1 128 32768 (CPU, MiB, KiB)
+Cmd cbp-static
+TransferInput sample_int_trace.gz
+Out sample.1.0.out
+Err sample.1.0.err
+UserLog sample.1.log
+enabled Submit.jobs args -b -N -B core -K brtc=4096,mht=2048,width=4,probe=64 sample_int_trace.gz
+period=0 instructions=997301, cycles=315435, Retry eligible=0, Retry issued=0, Retry blocked to allowed=0
+period=64 instructions=997301, cycles=315316, Retry eligible=1469, Retry issued=1175, Retry blocked to allowed=1
+stock validator with explicit probe=64: REJECTED (hard-coded Args)
+stock validator with empty input file: ACCEPTED (presence check)
+stock validator with wrong executable /bin/true: ACCEPTED (permission check)
+stock validator with missing input: REJECTED

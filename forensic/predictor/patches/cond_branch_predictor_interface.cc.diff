@@ -1,0 +1,32 @@
+--- a/cond_branch_predictor_interface.cc
++++ b/cond_branch_predictor_interface.cc
+@@ -19,8 +19,29 @@
+ #include "lib/sim_common_structs.h"
+ #include "cbp2016_tage_sc_l.h"
+ #include "my_cond_branch_predictor.h"
++#include "lib/core_lookahead.h"
+ #include <cassert>
+ 
++// B-Fetch's lookahead reads the bundled TAGE-SC-L through a private copy of its history.
++class TageScLLookahead : public CoreLookahead
++{
++    cbp_hist_t hist;
++public:
++    void begin() override { cbp2016_tage_sc_l.lookahead_begin(hist); }
++    bool predict(uint64_t pc) override { return cbp2016_tage_sc_l.lookahead_predict(pc, hist); }
++    void push(uint64_t pc, bool cond, bool indirect, bool taken, uint64_t target) override
++    {
++        const int br_type = cond ? 1 : (indirect ? 2 : 0);   // same mapping as spec_update below
++        cbp2016_tage_sc_l.lookahead_push(pc, br_type, taken, target, hist);
++    }
++};
++
++CoreLookahead *get_core_lookahead()
++{
++    static TageScLLookahead lookahead;
++    return &lookahead;
++}
++
+ //
+ // beginCondDirPredictor()
+ // 

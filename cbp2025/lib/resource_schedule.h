@@ -22,25 +22,26 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // Author: Eric Rotenberg (ericro@ncsu.edu)
 
 
-#define SCHED_DEPTH_INCREMENT 256
-#define MOD_S(x,y)      ((x) & ((y)-1))
+#pragma once
 
-constexpr uint64_t MAX_CYCLE = ~0lu;
+#include <cstdint>
+#include <limits>
+#include <map>
+
+constexpr uint64_t MAX_CYCLE = std::numeric_limits<uint64_t>::max();
 
 class resource_schedule {
 private:
-   uint64_t *sched;
-   uint64_t depth;
+   std::map<uint64_t, uint64_t> reservations;
    uint64_t width;
+   uint64_t base_cycle = 0;
 
-   uint64_t base_cycle;
-
-   void resize(uint64_t new_depth);
+   uint64_t available_cycle(uint64_t start_cycle, uint64_t max_delta) const;
 
 public:
-   resource_schedule(uint64_t width);
-   ~resource_schedule();
+   uint64_t lane_count() const { return width; }
+   explicit resource_schedule(uint64_t width);
    uint64_t schedule(uint64_t start_cycle, uint64_t max_delta = MAX_CYCLE);
-   uint64_t try_schedule(uint64_t try_cycle);
+   uint64_t try_schedule(uint64_t try_cycle) const;
    void advance_base_cycle(uint64_t new_base_cycle);
 };

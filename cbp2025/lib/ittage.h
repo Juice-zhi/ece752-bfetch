@@ -51,14 +51,14 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.*/
 // this is the cyclic shift register for folding
 // a long global history into a smaller number of bits; see P. Michaud's
 // PPM-like predictor at CBP-1
-class folded_history {
+class ittage_folded_history {
 public:
   unsigned comp;
   int CLENGTH;
   int OLENGTH;
   int OUTPOINT;
 
-  folded_history() {}
+  ittage_folded_history() {}
 
   void init(int original_length, int compressed_length) {
     comp = 0;
@@ -116,8 +116,8 @@ public:
   uint8_t ghist[HISTBUFFERLENGTH];
   int ptghist;
   long long phist;                   // path history
-  folded_history ch_i[NHIST + 1];    // utility for computing ITTAGE indices
-  folded_history ch_t[2][NHIST + 1]; // utility for computing ITTAGE tags
+  ittage_folded_history ch_i[NHIST + 1];    // utility for computing ITTAGE indices
+  ittage_folded_history ch_t[2][NHIST + 1]; // utility for computing ITTAGE tags
 
   ientry *itable[NHIST + 1];
   int m[NHIST + 1];
@@ -195,7 +195,7 @@ public:
   }
 
   // gindex computes a full hash of PC, ghist and phist
-  int gindex(unsigned int PC, int bank, long long hist, folded_history *ch_i) {
+  int gindex(unsigned int PC, int bank, long long hist, ittage_folded_history *ch_i) {
     int index;
     int M = (m[bank] > PHISTWIDTH) ? PHISTWIDTH : m[bank];
     index = PC ^ (PC >> (abs(logg[bank] - bank) + 1)) ^ ch_i[bank].comp ^
@@ -205,8 +205,8 @@ public:
   }
 
   //  tag computation
-  uint16_t gtag(unsigned int PC, int bank, folded_history *ch0,
-                folded_history *ch1) {
+  uint16_t gtag(unsigned int PC, int bank, ittage_folded_history *ch0,
+                ittage_folded_history *ch1) {
     int tag = (PC) ^ ch0[bank].comp ^ (ch1[bank].comp << 1);
     return (tag & ((1 << (TB[bank])) - 1));
   }
@@ -286,7 +286,7 @@ public:
   }
 
   void HistoryUpdate(uint64_t PC, uint64_t target, long long &X, int &Y,
-                     folded_history *H, folded_history *G, folded_history *J) {
+                     ittage_folded_history *H, ittage_folded_history *G, ittage_folded_history *J) {
 
     int maxt = 3;
     int T = (PC >> 2) ^ (PC >> 6);

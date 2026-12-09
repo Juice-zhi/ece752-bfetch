@@ -21,46 +21,46 @@
 # 
 # // Author: Eric Rotenberg (ericro@ncsu.edu)
 
-CC = g++
+CC = $(CXX)
 OPT = -O3
-LIBS = -lcbp -lz
-#FLAGS = -std=c++11 -L./lib $(LIBS) $(OPT)
-FLAGS = -std=c++17 -L./lib $(LIBS) $(OPT)
-CPPFLAGS = -std=c++17 $(OPT)
-
+LIBS = -lz $(shell pkg-config --static --libs libcrypto)
+FLAGS = -std=c++17 $(OPT)
+COMPILE_CMD = $(CC) $(DEBUG_FLAGS) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) -I.
+LINK_CMD = $(CC) $(DEBUG_FLAGS) $(CXXFLAGS) $(OPT) $(LDFLAGS)
 OBJ = cond_branch_predictor_interface.o my_cond_branch_predictor.o
-DEPS = cbp.h cond_branch_predictor_interface.h my_cond_branch_predictor.h lib/core_lookahead.h
-
-DEBUG=0
-ifeq ($(DEBUG), 1)
-	CC += -ggdb3
-endif
-
-
-.PHONY: clean lib
-
-all: cbp cbp_runlts
-
-lib:
-	make -C $@ DEBUG=$(DEBUG)
-
-cbp: $(OBJ) | lib
-	$(CC) $(FLAGS) -o $@ $^
-
-%.o: %.cc $(DEPS)
-	$(CC) $(FLAGS) -c -o $@ $<
-
-# The same simulator with RUNLTS (CBP2025 winner, from its workshop release) in place of TAGE-SC-L.
 RUNLTS_DIR = predictors/runlts
 RUNLTS_OBJ = $(RUNLTS_DIR)/cond_branch_predictor_interface.o $(RUNLTS_DIR)/my_cond_branch_predictor.o
 
-cbp_runlts: $(RUNLTS_OBJ) | lib
-	$(CC) $(FLAGS) -o $@ $^
+DEBUG=0
+ifeq ($(DEBUG), 1)
+    DEBUG_FLAGS = -ggdb3
+endif
 
-$(RUNLTS_DIR)/%.o: $(RUNLTS_DIR)/%.cc $(RUNLTS_DIR)/my_cond_branch_predictor.h lib/core_lookahead.h
-	$(CC) $(CPPFLAGS) -I. -c -o $@ $<
+.PHONY: all lib clean FORCE
+all: cbp
+# The separate cbp_runlts target requires the team-specific source adapter.
 
+# Let the submake check transitive dependencies. The archive's *actual*
+# modification time controls relinking in both predictor builds.
+lib: lib/libcbp.a
+lib/libcbp.a: FORCE
+	$(MAKE) -C lib libcbp.a
+
+cbp: $(OBJ) lib/libcbp.a .link-options
+	$(LINK_CMD) -o $@ $(filter-out .link-options,$^) $(LIBS)
+
+cbp_runlts: $(RUNLTS_OBJ) lib/libcbp.a .link-options
+	$(LINK_CMD) -o $@ $(filter-out .link-options,$^) $(LIBS)
+
+%.o: %.cc Makefile .compile-options
+	$(COMPILE_CMD) -MMD -MP -c -o $@ $<
+
+# Bootstrap dependency metadata if migrating a tree with prebuilt objects.
+$(foreach o,$(OBJ) $(RUNLTS_OBJ),$(if $(wildcard $(o:.o=.d)),,$(eval $(o): FORCE)))
+-include $(OBJ:.o=.d) $(RUNLTS_OBJ:.o=.d)
+
+include build-options.mk
 
 clean:
-	rm -f *.o cbp cbp_runlts $(RUNLTS_DIR)/*.o
-	make -C lib clean
+	rm -f .compile-options .link-options *.o *.d cbp cbp_runlts $(RUNLTS_DIR)/*.o $(RUNLTS_DIR)/*.d
+	$(MAKE) -C lib clean

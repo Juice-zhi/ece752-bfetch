@@ -1,0 +1,18 @@
+--- a/lib/resource_schedule.cc
++++ b/lib/resource_schedule.cc
+@@ -54,10 +54,12 @@
+    assert(depth >= new_depth);
+ 
+    sched = new uint64_t[depth];
+-   for (i = 0; i < old_depth; i++)
+-      sched[i] = old[i];
+-   for (i = old_depth; i < depth; i++)
++   for (i = 0; i < depth; i++)
+       sched[i] = 0;
++   for (i = 0; i < old_depth; i++) {
++      const uint64_t absolute_cycle = base_cycle + i;
++      sched[MOD_S(absolute_cycle,depth)] = old[MOD_S(absolute_cycle,old_depth)];
++   }
+ 
+    delete[] old;
+ }

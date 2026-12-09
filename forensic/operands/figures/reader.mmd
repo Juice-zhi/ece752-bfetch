@@ -1,0 +1,13 @@
+flowchart TD
+    capture["CBP trace file · integer input IDs in recorded order"] --> reader["TraceReader::get_inst → populateNewInstr"]
+    reader --> decode["Scalar ALU · input IDs 65, 2, 1 become A, B, C"]
+    decode --> compute["uarchsim_t::step · earliest issue starts at fetch + 10"]
+    compute --> guard["C is valid · select zero guard"]
+    guard -->|stock checks A| broken["65 = RFZERO · omit X1 timestamp"]
+    guard -->|diagnostic checks C| expected["1 ≠ RFZERO · include X1 timestamp in maximum"]
+    broken --> lane["ALU lane reservation at eligible cycle"]
+    expected --> lane
+    lane --> completion["Completion = lane cycle + class latency"]
+    completion --> write["Record result-ready cycle in X1 timestamp"]
+    write --> next["Separate branch-tail test · CBNZ consumes ADD result"]
+    next --> metrics["Misprediction → fetch restart → wrong-path cycle counter"]

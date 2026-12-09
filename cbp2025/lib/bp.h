@@ -23,6 +23,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // Modified by A. Seznec (andre.seznec@inria.fr) to include TAGE-SC-L predictor and the ITTAGE indirect branch predictor
 
 #include "ittage.h"
+#include "predictor_policy.h"
 
 class ras_t {
 private:
@@ -64,6 +65,7 @@ private:
     // Return address stack for predicting return targets.
     //ras_t ras;
     //
+    const CoreHistoryPolicy history_policy_ = CORE_HISTORY_POLICY;
     unsigned mispred_correction_seed = 0;
 
     //// Measurements.
@@ -99,12 +101,17 @@ private:
     std::vector<uint64_t> meas_cycles_on_wrong_path_per_epoch;
 
 public:
+    CoreHistoryPolicy history_policy() const { return history_policy_; }
     bp_t();
     ~bp_t();
 
     // Returns true if instruction is a mispredicted branch.
     // Also updates all branch predictor structures as applicable.
-    bool predict(uint64_t seq_no, uint8_t piece, InstClass insn, uint64_t pc, uint64_t next_pc, const uint64_t pred_cycle);
+    bool predict(uint64_t seq_no, uint8_t piece, InstClass insn, uint64_t pc, bool taken,
+                 uint64_t next_pc, uint64_t pred_cycle);
+
+    void resolve_history(uint64_t seq, uint8_t piece, uint64_t pc, InstClass cls,
+                         bool taken, bool predicted, uint64_t next_pc);
 
     // Output all branch prediction measurements.
     void output(const uint64_t num_inst);

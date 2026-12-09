@@ -1,0 +1,8 @@
+flowchart TD
+  X["Ready R1 value 0x10000 at 10<br/>younger writes each ready at 500"] --> L["record_write<br/>circular array of 32 writes per register"]
+  L --> V["31 younger writes<br/>lookup 101 finds ready R1"]
+  L --> W["32 younger writes<br/>slot overwritten · read_arf returns false"]
+  V --> G["generate computes address<br/>issue at 102 succeeds"]
+  W --> Z["generate increments unavailable<br/>no request at 102"]
+  X --> O["Unbounded host-recorded history<br/>select youngest seq ready by lookup"]
+  O --> G

@@ -1,0 +1,157 @@
+--- a/cbp2025/lib/cache.h
++++ b/cbp2025/lib/cache.h
+@@ -65,6 +65,8 @@
+ struct PrefetchFeedback {
+     uint64_t pc;
+     bool useful;
++    uint64_t observed_cycle;
++    char touch_source;
+     bool probe;     // provenance of the fill, consumed only by measurement
+ };
+ 
+@@ -75,6 +77,8 @@
+     uint64_t timestamp;
+     uint64_t lru;
+     bool pf;        // brought in by a prefetch and not yet touched by a demand access
++    uint64_t audit_install_cycle;
++    char audit_source;
+     bool pf_probe;  // original fill provenance, unaffected by redundant prefetch hits
+     uint64_t pf_pc; // load the prefetch was made for (0 if unknown)
+ };
+@@ -118,6 +122,7 @@
+     uint64_t pf_useless = 0;    // prefetched block evicted untouched
+     uint64_t pf_redundant = 0;  // prefetch for a block that was already present
+     uint64_t demand_lat_sum = 0;  // sum over demand accesses of (cycle the block is available - access cycle)
++    bool last_used_was_probe = false;
+     std::vector<PrefetchFeedback> pf_feedback;
+     uint64_t probe_redundant = 0, probe_mem_requests = 0, probe_mem_wait = 0;
+ 
+@@ -126,8 +131,10 @@
+ public:
+     cache_t(uint64_t size, uint64_t assoc, uint64_t blocksize, uint64_t latency, cache_t *next_level);
+     ~cache_t();
+-    uint64_t access(uint64_t cycle, bool read, uint64_t addr, bool pf = false, uint64_t pf_pc = 0, bool probe = false);
++    uint64_t access(uint64_t cycle, bool read, uint64_t addr, bool pf = false, uint64_t pf_pc = 0, bool probe = false, char source = '?');
+     bool is_hit(uint64_t cycle, uint64_t addr) const;
++    bool audit_used_probe() const { return last_used_was_probe; }
++    uint64_t audit_useful() const { return pf_useful; }
+     void stats();
+     void enable_pf_tracking() { track_pf = true; }
+     void set_mem_bandwidth(mem_bandwidth_t *bw) { mem_bw = bw; }
+--- a/cbp2025/lib/cache.cc
++++ b/cbp2025/lib/cache.cc
+@@ -79,7 +79,7 @@
+    return false;
+ }
+ 
+-uint64_t cache_t::access(uint64_t cycle, bool read, uint64_t addr, bool pf, uint64_t pf_pc, bool probe) {
++uint64_t cache_t::access(uint64_t cycle, bool read, uint64_t addr, bool pf, uint64_t pf_pc, bool probe, char source) {
+    uint64_t avail;      // return value: cycle that requested block is available
+    uint64_t tag = TAG(addr);
+    uint64_t index = INDEX(addr);
+@@ -110,16 +110,25 @@
+       avail = ((C[index][way].timestamp > (cycle + latency)) ? C[index][way].timestamp : (cycle + latency));
+ 
+       if (track_pf) {
++         const auto &snapshot = C[index][way];
++         if (cycle < snapshot.audit_install_cycle)
++            fprintf(stderr, "A H %c %c %lu %lu\n", source, snapshot.audit_source, cycle, snapshot.audit_install_cycle);
++
+          if (pf) {
++            fprintf(stderr, "A D %c %c %d %d\n", source, snapshot.audit_source,
++                    int(cycle < snapshot.audit_install_cycle), int(snapshot.timestamp > cycle + latency));
+             pf_redundant++;
+             probe_redundant += probe;
+          }
+          else if (C[index][way].pf) {   // first demand use of a prefetched block
++            last_used_was_probe = snapshot.pf_probe;
++            fprintf(stderr, "A U %c %c %lu %lu %lu %lu\n", source, snapshot.audit_source,
++                    cycle, snapshot.audit_install_cycle, snapshot.timestamp, cycle + latency);
+             pf_useful++;
+             pf_late += (C[index][way].timestamp > (cycle + latency));
+             const block_t &line = C[index][way];
+             if (line.pf_pc || line.pf_probe)
+-               pf_feedback.push_back({line.pf_pc, true, line.pf_probe});
++               pf_feedback.push_back({line.pf_pc, true, cycle, source, line.pf_probe});
+             C[index][way].pf = false;
+          }
+       }
+@@ -149,13 +158,22 @@
+       }
+ 
+       if (track_pf && C[index][victim_way].valid && C[index][victim_way].pf) {   // evicting an untouched prefetch
++         bool available_way = false;
++         for (uint64_t i = 0; i < assoc; ++i) available_way |= !C[index][i].valid;
++         const auto &old = C[index][victim_way];
++         fprintf(stderr, "A N %c %c %lu %lu %lu %d\n", source, old.audit_source,
++                 cycle, old.audit_install_cycle, old.timestamp, int(available_way));
+          pf_useless++;
+          const block_t &victim = C[index][victim_way];
+          if (victim.pf_pc || victim.pf_probe)
+-            pf_feedback.push_back({victim.pf_pc, false, victim.pf_probe});
++            pf_feedback.push_back({victim.pf_pc, false, cycle, source, victim.pf_probe});
+       }
+ 
+       // replace the victim block with the requested block
++      if (track_pf && C[index][victim_way].valid && cycle < C[index][victim_way].audit_install_cycle)
++         fprintf(stderr, "A E %c %c %lu %lu\n", source, C[index][victim_way].audit_source, cycle, C[index][victim_way].audit_install_cycle);
++      C[index][victim_way].audit_install_cycle = cycle;
++      C[index][victim_way].audit_source = source;
+       C[index][victim_way].valid = true;
+       C[index][victim_way].tag = tag;
+       C[index][victim_way].timestamp = avail;
+--- a/cbp2025/lib/uarchsim.cc
++++ b/cbp2025/lib/uarchsim.cc
+@@ -430,7 +430,7 @@
+ 
+          if(cycle_pf_exec != MAX_CYCLE)
+          {
+-            L1.access(cycle_pf_exec, true, p.address, true, p.pc, p.probe);
++            L1.access(cycle_pf_exec, true, p.address, true, p.pc, p.probe, p.probe ? 'P' : (p.pc ? 'B' : 'S'));
+             ++stat_pfs_issued_to_mem;
+             issued = true;
+             break;
+@@ -600,11 +600,12 @@
+       }
+ 
+       // Search D$ using AGEN's cycle.
++      const auto useful_before = L1.audit_useful();
+       uint64_t data_cache_cycle;
+       if (PERFECT_CACHE)
+          data_cache_cycle = exec_cycle + L1_LATENCY;
+       else
+-         data_cache_cycle = L1.access(exec_cycle, true/*read*/, inst->addr);
++         data_cache_cycle = L1.access(exec_cycle, true/*read*/, inst->addr, false, 0, false, 'L');
+ 
+       // Search of SQ takes 1 cycle after AGEN cycle.
+       exec_cycle = (exec_cycle + 1);
+@@ -623,6 +624,8 @@
+          }
+       }
+ 
++      if (L1.audit_useful() > useful_before)
++         fprintf(stderr, "A L %d %d\n", static_cast<int>(!inc_sqmiss), L1.audit_used_probe());
+       num_load++;                   // stat
+       num_load_sqmiss += (inc_sqmiss ? 1 : 0);      // stat
+ 
+@@ -656,8 +659,10 @@
+    if(BFETCH_ENABLE)
+    {
+       drain_prefetches(bfetch);
+-      for (const auto &f : L1.take_pf_feedback())
++      for (const auto &f : L1.take_pf_feedback()) {
++         fprintf(stderr, "A F %lu %lu %lu %d %d %c\n", f.observed_cycle, fetch_cycle, f.pc, f.useful, f.probe, f.touch_source);
+          bfetch.filter_feedback(f.pc, f.useful, f.probe);
++      }
+    }
+ 
+    // Update the instruction count and simulation cycle (max. completion cycle among all scheduled instructions).
+@@ -687,7 +692,7 @@
+       if (!WRITE_ALLOCATE || PERFECT_CACHE)
+          data_cache_cycle = exec_cycle;
+       else
+-         data_cache_cycle = L1.access(exec_cycle, true, inst->addr);
++         data_cache_cycle = L1.access(exec_cycle, true, inst->addr, false, 0, false, 'W');
+ 
+       uint64_t ret_cycle = MAX(data_cache_cycle, (window.empty() ? 0 : window.back().retire_cycle));
+       for (i = 0, addr = inst->addr; i < inst->size; i++, addr++) {

@@ -1,0 +1,25 @@
+g++ (Debian 14.2.0-19) 14.2.0
+BASE 0449ce48fe5c93c5ebd7d3b100be069fb1fb34bb
+PASS first request owns shared tag in both source orders, late use once
+PASS LRU insertion evicts only valid probe despite an empty way; MRU control retains both
+host-order demand@100 issue@5: demand done 251, redundant probe
+cycle-order issue@5 demand@100: demand done 156, useful probe
+PASS demand@10 resolves host-installed probe@90
+PASS redundant probe's LRU promotion flips a different owner's eventual feedback
+PASS independent L1 probe feedback on a merged, ordinary-origin LLC transfer
+PASS -W20 permits memory starts at cycles 19 and 20 (adjacent buckets)
+corrected standalone executable SHA256 2442bd04211a216924a7e431376b22e379727801d176075f68e804f82c0a756d
+issue=5 lookup=6 demand=100 touch=101 fill=response=156 reverse-submit=0
+issue=5 lookup=6 demand=100 touch=101 fill=response=156 reverse-submit=1
+shared LLC: I lookup=2 LLC=3 D lookup=4 LLC=5 both fills=13 demand tag=16
+PASS 64 seeds x 2 insertion policies x 512 requests; timestamp, owner, source, latency and replacement witnesses
+PASS logged/unlogged directed timelines: byte-identical stdout
+PASS ASan UBSan LeakSanitizer
+KILLED host-order events mutation: /tmp/task4-component-revision/remediation/simulator/tests/cache_events.cc:33: void {anonymous}::order(): Assertion `l1.untouched_probes(false) == 1 && !l1.is_resident(A)' failed.
+KILLED pending BFetch ownership theft mutation: /tmp/task4-component-revision/remediation/simulator/tests/cache_events.cc:124: void {anonymous}::sources(): Assertion `l1.counts().probe_redundant == 1 && l1.take_pf_feedback().empty()' failed.
+KILLED LRU before invalid mutation: /tmp/task4-component-revision/remediation/simulator/tests/cache_events.cc:70: void {anonymous}::replacement(): Assertion `l1.is_resident(A) && l1.is_resident(B) && !l1.is_resident(C)' failed.
+KILLED ignore LRU insertion mutation: /tmp/task4-component-revision/remediation/simulator/tests/cache_events.cc:74: void {anonymous}::replacement(): Assertion `f[0].pc == (insert_lru ? owner + 4 : owner)' failed.
+KILLED install future tag mutation: /tmp/task4-component-revision/remediation/simulator/tests/cache_events.cc:33: void {anonymous}::order(): Assertion `l1.untouched_probes(false) == 1 && !l1.is_resident(A)' failed.
+KILLED shallow lookup before lower hit mutation: /tmp/task4-component-revision/remediation/simulator/tests/cache_events.cc:155: void {anonymous}::simultaneous(): Assertion `upper.counts().probe_data_timely == 1 && upper.counts().pf_late == 0' failed.
+KILLED train SQ as cache-data mutation: /tmp/task4-component-revision/remediation/simulator/tests/cache_events.cc:112: void {anonymous}::sources(): Assertion `c.probe_data_late == (source == K::Load)' failed.
+KILLED discard probe provenance mutation: /tmp/task4-component-revision/remediation/simulator/tests/cache_events.cc:37: void {anonymous}::order(): Assertion `f.size() == 1 && f[0].useful && f[0].probe && f[0].pc == owner' failed.

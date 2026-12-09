@@ -1,0 +1,20 @@
+flowchart TD
+ subgraph Host["Collection on the host"]
+     Job["Requested binary, input, flags"]
+     Check["run_one tests existing log and .tmp"]
+     Skip["Any IPC-prefixed log or existing .tmp<br/>return 0"]
+     Child["Child exits 17"]
+     Echo["echo FAILED succeeds<br/>function status 0"]
+     Footer["Driver prints done<br/>0 completed logs"]
+ end
+ subgraph Analysis["Analysis of stored reports"]
+    Compare["Join by path and instruction count"]
+    Swap["infra_5 and infra_8<br/>40,000,016 instructions each"]
+    Rows["Swapped per-trace numerators"]
+    Product["Product of numerators unchanged<br/>selected geometric mean +22.7497%"]
+ end
+ Job --> Check
+ Check -->|"new job"| Child
+ Check -->|"reuse"| Skip
+ Child --> Echo --> Footer
+ Swap --> Compare --> Rows --> Product

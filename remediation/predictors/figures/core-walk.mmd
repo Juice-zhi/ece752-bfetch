@@ -1,0 +1,15 @@
+sequenceDiagram
+  participant B as B-Fetch
+  participant W as TAGE walk
+  participant T as Trained tables
+  B->>W: Begin with copied active state
+  loop Accepted branch
+    B->>W: Predict if conditional
+    W->>T: Read counters and tags
+    T-->>W: Lookup values
+    W-->>B: Return direction
+    B->>B: Check target and confidence
+    B->>B: Generate block candidates
+    B->>W: Push on BrTC continuation
+  end
+  B->>B: Record depth and busy time

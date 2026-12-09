@@ -1,0 +1,19 @@
+flowchart TB
+    pc["MHT origin load PC"] --> banks["Hash into three banks<br/>2048 × 3 bits each"]
+    fb["L1D feedback · recorded origin PC<br/>and useful / unused result"] -->|"saturating update"| banks
+    banks --> allow{"Sum ≥ threshold?"}
+    allow -->|"allowed"| select["Candidate admission"]
+    allow -->|"blocked opportunity"| count["Advance shared phase<br/>only when N is enabled"]
+    state["Fixed N = 64 · one 6-bit phase<br/>per B-Fetch engine"] --> count
+    count -->|"next phase · wraps at 64"| state
+    count -->|"one grant at terminal phase"| select
+    select --> gates["Existing duplicate, capacity,<br/>and issue controls"]
+    count -.-> mark["Measurement only · probe-origin bit<br/>carried with request and line"]
+    mark -.-> observe["Outcome and recovery counters"]
+    fb -.-> observe
+    classDef base fill:#e8eff4,stroke:#355067,color:#172936
+    classDef extra fill:#d9f2e5,stroke:#237054,stroke-width:2px,color:#102f21
+    classDef sim fill:#f6f0e5,stroke:#8a6842,stroke-dasharray:4 3,color:#382716
+    class pc,banks,fb,allow,gates base
+    class state,count,select extra
+    class mark,observe sim

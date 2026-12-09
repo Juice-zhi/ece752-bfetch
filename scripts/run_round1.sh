@@ -7,6 +7,10 @@
 # Run inside the cbp-dev container with the project mounted at /proj:
 #   docker run --rm -v 'E:\ECE752-BFetch:/proj' cbp-dev bash /proj/scripts/run_round1.sh [jobs]
 # Finished runs are skipped, so the script can simply be restarted after an interruption.
+# Historical recipe. The old restart/coverage scheme cannot certify new results.
+echo "Archived batch driver. Use remediation/campaign/README.md for fresh runs." >&2
+exit 64
+
 set -euo pipefail
 
 JOBS=${1:-28}

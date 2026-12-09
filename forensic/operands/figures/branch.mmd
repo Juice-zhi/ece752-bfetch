@@ -1,0 +1,12 @@
+flowchart TD
+    fetch["31st ADD at 0x1078 · fetch 275 in both runs"]
+    fetch --> stock["Stock ADD producer publishes X1 ready at 286"]
+    fetch --> fixed["Own-slot guard publishes X1 ready at 300"]
+    stock --> issue1["CBNZ fetched 275 · starts 286 · resolves 287"]
+    fixed --> issue2["CBNZ fetched 275 · starts 300 · resolves 301"]
+    issue1 --> lost1["Wrong-path interval 287 − 275 = 12"]
+    issue2 --> lost2["Wrong-path interval 301 − 275 = 26"]
+    lost1 --> target1["Target fetch 499 · final result 510"]
+    lost2 --> target2["Target fetch 513 · final result 524"]
+    target1 --> denom["33 instructions · one mispredicted branch"]
+    target2 --> denom

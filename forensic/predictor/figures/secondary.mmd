@@ -1,0 +1,9 @@
+flowchart TD
+ S["Secondary RUNLTS reference<br/>one 12656-byte setup allocation"] --> F["Only byte 17 differs<br/>NewlyUseful = 4 in both arms"]
+ F --> Z["NewlyDecay = 0<br/>aggressive allocation · budget 4"]
+ F --> O["NewlyDecay = 256<br/>modest allocation · budget 2"]
+ Z --> A["seq 8933 at cycle 9527<br/>PC 0x449d9c · NT"]
+ O --> B["same seq, PC and cycle<br/>predict T"]
+ A --> P["192152 cycles<br/>1075 misses"]
+ B --> Q["193171 cycles<br/>1101 misses"]
+ F --> R["Initialize NewlyDecay to zero<br/>both fills yield 1075 misses"]

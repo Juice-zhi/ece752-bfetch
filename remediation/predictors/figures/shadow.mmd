@@ -1,0 +1,18 @@
+sequenceDiagram
+  participant H as Simulator
+  participant B as B-Fetch
+  participant W as Walk context
+  participant A as Architecture
+  H->>B: Decode callback before this fetch lookup
+  B->>W: Begin from active history and seed
+  loop Matched branch
+    B->>W: Shadow 2 only, apply preceding block writes
+    B->>W: Look up conditional PC
+    W-->>B: Return vote for scoring
+    B->>B: Generate from oracle edge
+    B->>W: Push chosen edge on continuation
+  end
+  B-->>H: Return after walk or busy check
+  H->>A: Predict and checkpoint actual branch
+  H->>A: Advance branch history
+  H->>A: Resolve and train at execute callback

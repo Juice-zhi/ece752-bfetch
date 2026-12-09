@@ -1,0 +1,10 @@
+stateDiagram-v2
+    direction LR
+    state "Allowed · sum ≥ 3" as Allow
+    state "Blocked · sum < 3" as Block
+    [*] --> Allow : default counters 2,2,2
+    Allow --> Allow : candidate passes normally
+    Allow --> Block : feedback lowers sum across threshold
+    Block --> Block : ineligible candidate discarded
+    Block --> Block : eligible candidate enters normal gates
+    Block --> Allow : useful feedback raises sum across threshold

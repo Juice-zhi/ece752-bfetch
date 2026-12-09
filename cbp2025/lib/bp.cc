@@ -65,14 +65,13 @@ bp_t::bp_t()
    meas_cycles_on_wrong_path_per_epoch.clear();
 }
 
-bp_t::~bp_t() {
-}
+bp_t::~bp_t() { delete ITTAGE; }
 
 // Returns true if instruction is a mispredicted branch.
 // Also updates all branch predictor structures as applicable.
-bool bp_t::predict(uint64_t seq_no, uint8_t piece, InstClass inst_class, uint64_t pc, uint64_t next_pc, const uint64_t pred_cycle)
+bool bp_t::predict(uint64_t seq_no, uint8_t piece, InstClass inst_class, uint64_t pc, bool taken,
+                   uint64_t next_pc, uint64_t pred_cycle)
 {
-   bool taken = false;
    bool pred_taken = false;
    uint64_t pred_target;
    bool misp;
@@ -81,8 +80,7 @@ bool bp_t::predict(uint64_t seq_no, uint8_t piece, InstClass inst_class, uint64_
    {
       // CONDITIONAL BRANCH
 
-      // Determine the actual taken/not-taken outcome.
-      taken = (next_pc != (pc + 4));
+      // The trace carries direction separately: a taken target can equal pc + 4.
 
       // Make prediction.
       //pred_taken= TAGESCL->GetPrediction (pc);
@@ -109,7 +107,7 @@ bool bp_t::predict(uint64_t seq_no, uint8_t piece, InstClass inst_class, uint64_
       //spec_update(seq_no, piece, pc, inst_class, taken, pred_taken, next_pc);
       //temp_predictor_update_hook(seq_no, piece, pc, taken,pred_taken, next_pc);
       // OOO Update Option
-      spec_update(seq_no, piece, pc, inst_class, taken, pred_taken, next_pc);
+
       // Update measurements.
       meas_conddir_n_per_epoch.back()++;
       meas_conddir_m_per_epoch.back() += misp;
@@ -125,12 +123,6 @@ bool bp_t::predict(uint64_t seq_no, uint8_t piece, InstClass inst_class, uint64_
       /* A. Seznec: update branch  histories for TAGE-SC-L and ITTAGE */
       //TAGESCL->TrackOtherInst(pc , 0,  true,next_pc);
       //TrackOtherInst(pc , 0,  true,next_pc);
-      spec_update(seq_no, piece, pc, inst_class, true/*taken*/, true/*pred_taken*/, next_pc);
-      if(!PERFECT_INDIRECT_PRED)
-      {
-          ITTAGE->TrackOtherInst(pc , next_pc);
-      }
-
       // Update measurements.
       meas_jumpdir_n_per_epoch.back()++;
    }
@@ -154,14 +146,14 @@ bool bp_t::predict(uint64_t seq_no, uint8_t piece, InstClass inst_class, uint64_
          misp = (pred_target != next_pc);
       
          /* A. Seznec: update ITTAGE*/
-         ITTAGE-> UpdatePredictor (pc , next_pc);
+
       
          // Update measurements.
          meas_jumpind_m_per_epoch.back() += !is_ret && misp;
          meas_jumpret_m_per_epoch.back() += is_ret && misp;
       }
 
-      spec_update(seq_no, piece, pc, inst_class, true/*taken*/, true/*pred_taken*/, next_pc);
+
       /* A. Seznec: update history for TAGE-SC-L */
       //TAGESCL->TrackOtherInst(pc , 2,  true,next_pc);
       //TrackOtherInst(pc , 2,  true,next_pc);
@@ -177,6 +169,23 @@ bool bp_t::predict(uint64_t seq_no, uint8_t piece, InstClass inst_class, uint64_
    }
 
    return(misp);
+}
+
+// Publish actual history only once the resolved program-order prefix permits it.
+void bp_t::resolve_history(uint64_t seq, uint8_t piece, uint64_t pc, InstClass cls,
+                           bool taken, bool predicted, uint64_t next_pc)
+{
+   spec_update(seq, piece, pc, cls, taken, predicted, next_pc);
+   if (!PERFECT_INDIRECT_PRED) {
+      if (cls == InstClass::uncondDirectBranchInstClass || cls == InstClass::callDirectInstClass)
+         ITTAGE->TrackOtherInst(pc, next_pc);
+      else if (is_uncond_ind_br(cls)) {
+         // UpdatePredictor consumes fields populated by the immediately
+         // preceding lookup. Intervening dynamic branches change those fields.
+         ITTAGE->GetPrediction(pc);
+         ITTAGE->UpdatePredictor(pc, next_pc);
+      }
+   }
 }
 
 void bp_t::notify_begin_new_epoch()
@@ -203,170 +212,107 @@ void bp_t::update_cycles_on_wrong_path(const uint64_t cycles_on_wrong_path)
     meas_cycles_on_wrong_path_per_epoch.back() += cycles_on_wrong_path;
 }
 
-#define BP_OUTPUT(str, n, m, i) \
-    printf("%s%10ld %10ld %8.4lf%% %8.4lf\n", (str), (n), (m), 100.0*((double)(m)/(double)(n)), 1000.0*((double)(m)/(double)(i)))
+static double ratio(uint64_t numerator, uint64_t denominator)
+{
+    return denominator ? static_cast<double>(numerator) / denominator : 0.0;
+}
+
+static void print_branch_stats(const char *label, uint64_t branches, uint64_t misses, uint64_t instructions)
+{
+    printf("%s%10lu %10lu %8.4f%% %8.4f\n", label, branches, misses,
+           100 * ratio(misses, branches), 1000 * ratio(misses, instructions));
+}
 
 void bp_t::output(const uint64_t num_inst)
 {
-   const uint64_t meas_conddir_n = std::accumulate(meas_conddir_n_per_epoch.begin(), meas_conddir_n_per_epoch.end(), 0);    // # conditional branches
-   const uint64_t meas_conddir_m = std::accumulate(meas_conddir_m_per_epoch.begin(), meas_conddir_m_per_epoch.end(), 0);    // # mispredicted conditional branches
+   const uint64_t meas_conddir_n = std::accumulate(meas_conddir_n_per_epoch.begin(), meas_conddir_n_per_epoch.end(), uint64_t{0});    // # conditional branches
+   const uint64_t meas_conddir_m = std::accumulate(meas_conddir_m_per_epoch.begin(), meas_conddir_m_per_epoch.end(), uint64_t{0});    // # mispredicted conditional branches
                                    
-   const uint64_t meas_jumpdir_n = std::accumulate(meas_jumpdir_n_per_epoch.begin(), meas_jumpdir_n_per_epoch.end(), 0);    // # jumps, direct
+   const uint64_t meas_jumpdir_n = std::accumulate(meas_jumpdir_n_per_epoch.begin(), meas_jumpdir_n_per_epoch.end(), uint64_t{0});    // # jumps, direct
                                    
-   const uint64_t meas_jumpind_n = std::accumulate(meas_jumpind_n_per_epoch.begin(), meas_jumpind_n_per_epoch.end(), 0);    // # jumps, indirect
-   const uint64_t meas_jumpind_m = std::accumulate(meas_jumpind_m_per_epoch.begin(), meas_jumpind_m_per_epoch.end(), 0);    // # mispredicted jumps, indirect
+   const uint64_t meas_jumpind_n = std::accumulate(meas_jumpind_n_per_epoch.begin(), meas_jumpind_n_per_epoch.end(), uint64_t{0});    // # jumps, indirect
+   const uint64_t meas_jumpind_m = std::accumulate(meas_jumpind_m_per_epoch.begin(), meas_jumpind_m_per_epoch.end(), uint64_t{0});    // # mispredicted jumps, indirect
                                    
-   const uint64_t meas_jumpret_n = std::accumulate(meas_jumpret_n_per_epoch.begin(), meas_jumpret_n_per_epoch.end(), 0);    // # jumps, return
-   const uint64_t meas_jumpret_m = std::accumulate(meas_jumpret_m_per_epoch.begin(), meas_jumpret_m_per_epoch.end(), 0);    // # mispredicted jumps, return
+   const uint64_t meas_jumpret_n = std::accumulate(meas_jumpret_n_per_epoch.begin(), meas_jumpret_n_per_epoch.end(), uint64_t{0});    // # jumps, return
+   const uint64_t meas_jumpret_m = std::accumulate(meas_jumpret_m_per_epoch.begin(), meas_jumpret_m_per_epoch.end(), uint64_t{0});    // # mispredicted jumps, return
                                    
-   const uint64_t meas_notctrl_n = std::accumulate(meas_notctrl_n_per_epoch.begin(), meas_notctrl_n_per_epoch.end(), 0);    // # non-control transfer instructions
-   const uint64_t meas_notctrl_m = std::accumulate(meas_notctrl_m_per_epoch.begin(), meas_notctrl_m_per_epoch.end(), 0);    // # non-control transfer instructions for which: next_pc != pc + 4
+   const uint64_t meas_notctrl_n = std::accumulate(meas_notctrl_n_per_epoch.begin(), meas_notctrl_n_per_epoch.end(), uint64_t{0});    // # non-control transfer instructions
+   const uint64_t meas_notctrl_m = std::accumulate(meas_notctrl_m_per_epoch.begin(), meas_notctrl_m_per_epoch.end(), uint64_t{0});    // # non-control transfer instructions for which: next_pc != pc + 4
 
-   //const uint64_t meas_cycles_on_wrong_path = std::accumulate(meas_cycles_on_wrong_path_per_epoch.begin(), meas_cycles_on_wrong_path_per_epoch.end(), 0);
+   //const uint64_t meas_cycles_on_wrong_path = std::accumulate(meas_cycles_on_wrong_path_per_epoch.begin(), meas_cycles_on_wrong_path_per_epoch.end(), uint64_t{0});
 
    //uint64_t num_misp = (meas_conddir_m + meas_jumpind_m + meas_jumpret_m + meas_notctrl_m);
    printf("\n-----------------------------------------------BRANCH PREDICTION MEASUREMENTS (Full Simulation i.e. Counts Not Reset When Warmup Ends)----------------------------------------------\n");
    printf("Type                   NumBr     MispBr        mr     mpki\n");
-   //BP_OUTPUT("All              ", num_inst, num_misp, num_inst);
-   BP_OUTPUT("CondDirect       ", meas_conddir_n, meas_conddir_m, num_inst);
-   BP_OUTPUT("JumpDirect       ", meas_jumpdir_n, (uint64_t)0, num_inst);
-   BP_OUTPUT("JumpIndirect     ", meas_jumpind_n, meas_jumpind_m, num_inst);
-   BP_OUTPUT("JumpReturn       ", meas_jumpret_n, meas_jumpret_m, num_inst);
-   BP_OUTPUT("Not control      ", meas_notctrl_n, meas_notctrl_m, num_inst);
+   //print_branch_stats("All              ", num_inst, num_misp, num_inst);
+   print_branch_stats("CondDirect       ", meas_conddir_n, meas_conddir_m, num_inst);
+   print_branch_stats("JumpDirect       ", meas_jumpdir_n, (uint64_t)0, num_inst);
+   print_branch_stats("JumpIndirect     ", meas_jumpind_n, meas_jumpind_m, num_inst);
+   print_branch_stats("JumpReturn       ", meas_jumpret_n, meas_jumpret_m, num_inst);
+   print_branch_stats("Not control      ", meas_notctrl_n, meas_notctrl_m, num_inst);
    printf("------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------\n");
 }
 
-void bp_t::output_periodic_info(const std::vector<uint64_t>&num_insts_per_epoch, const std::vector<uint64_t>&num_cycles_per_epoch)
+namespace {
+
+struct EpochTotals {
+    uint64_t instructions = 0, cycles = 0, branches = 0, misses = 0, wrong_path = 0;
+
+    void add(const EpochTotals &other)
+    {
+        instructions += other.instructions;
+        cycles += other.cycles;
+        branches += other.branches;
+        misses += other.misses;
+        wrong_path += other.wrong_path;
+    }
+
+    void print() const
+    {
+        printf("%12lu %12lu %8.4f %10lu %10lu %8.4f %12.4f %8.4f%% %8.4f %10lu %10.4f %10.4f\n",
+               instructions, cycles, ratio(instructions, cycles), branches, misses,
+               ratio(branches, cycles), ratio(misses, cycles), 100 * ratio(misses, branches),
+               1000 * ratio(misses, instructions), wrong_path, ratio(wrong_path, misses),
+               1000 * ratio(wrong_path, instructions));
+    }
+};
+
+} // namespace
+
+void bp_t::output_periodic_info(const std::vector<uint64_t> &instructions,
+                                const std::vector<uint64_t> &cycles)
 {
-   assert(num_insts_per_epoch.size() == num_cycles_per_epoch.size());
+    assert(instructions.size() == cycles.size());
+    assert(instructions.size() == meas_conddir_n_per_epoch.size());
+    const uint64_t total = std::accumulate(instructions.begin(), instructions.end(), uint64_t{0});
+    const size_t epochs = total ? instructions.size() : 0;
+    const auto epoch = [&](size_t i) {
+        return EpochTotals{instructions[i], cycles[i], meas_conddir_n_per_epoch[i],
+                           meas_conddir_m_per_epoch[i], meas_cycles_on_wrong_path_per_epoch[i]};
+    };
+    const char *columns = "       Instr       Cycles      IPC      NumBr     MispBr BrPerCyc MispBrPerCyc        MR     MPKI      CycWP   CycWPAvg   CycWPPKI";
+    const char *line = "------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------";
+    const auto suffix = [&](const char *label, uint64_t target) {
+        EpochTotals result;
+        for (size_t i = epochs; i > 0 && result.instructions < target; --i)
+            result.add(epoch(i - 1));
+        printf("\n-------------------------------------DIRECT CONDITIONAL BRANCH PREDICTION MEASUREMENTS (%s)-------------------------------------\n%s\n", label, columns);
+        result.print();
+        puts(line);
+    };
+    suffix("Last 10M instructions", 10000000);
+    suffix("Last 25M instructions", 25000000);
+    suffix("50 Perc instructions", total / 2 + total % 2);
+    suffix("Full Simulation i.e. Counts Not Reset When Warmup Ends", total);
 
-   {
-      const uint64_t target_instr_count = 10000000;
-      printf("\n------------------------------------------------------DIRECT CONDITIONAL BRANCH PREDICTION MEASUREMENTS (Last 10M instructions)-----------------------------------------------------\n");
-      printf("       Instr       Cycles      IPC      NumBr     MispBr BrPerCyc MispBrPerCyc        MR     MPKI      CycWP   CycWPAvg   CycWPPKI\n");
-      uint64_t my_instr_count = 0;
-      uint64_t my_cycle_count = 0;
-      uint64_t my_br_count = 0;
-      uint64_t my_br_mispred_count = 0;
-      uint64_t my_wpc_count = 0;
-      for(int epoch_index = num_insts_per_epoch.size() -1; epoch_index >= 0; epoch_index--)
-      {
-           my_instr_count       += num_insts_per_epoch.at(epoch_index);
-           my_cycle_count       += num_cycles_per_epoch.at(epoch_index);
-           my_br_count          += meas_conddir_n_per_epoch.at(epoch_index);
-           my_br_mispred_count  += meas_conddir_m_per_epoch.at(epoch_index);
-           my_wpc_count         += meas_cycles_on_wrong_path_per_epoch.at(epoch_index);
-           if(my_instr_count > target_instr_count)
-           {
-               break;
-           }
-      }
-      const double cyc_wp_avg =  (my_br_mispred_count == 0) ? 0.00 : (double)my_wpc_count/(double)my_br_mispred_count;
-      const double cyc_wp_pki =  (double)my_wpc_count*1000/(double)my_instr_count;
-      printf("%12ld %12ld %8.4f %10ld %10ld %8.4lf %12.4lf %8.4lf%% %8.4lf %10ld %10.4lf %10.4lf\n", my_instr_count, my_cycle_count, (double)my_instr_count/(double)my_cycle_count, my_br_count, my_br_mispred_count, (double)(my_br_count)/(double)(my_cycle_count), (double)(my_br_mispred_count)/(double)(my_cycle_count), 100.0*((double)(my_br_mispred_count)/(double)(my_br_count)), 1000.0*((double)(my_br_mispred_count)/(double)(my_instr_count)), my_wpc_count, cyc_wp_avg, cyc_wp_pki);
-      printf("------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------\n");
-   }
-
-   {
-      const uint64_t target_instr_count = 25000000;
-      printf("\n------------------------------------------------------DIRECT CONDITIONAL BRANCH PREDICTION MEASUREMENTS (Last 25M instructions)-----------------------------------------------------\n");
-      printf("       Instr       Cycles      IPC      NumBr     MispBr BrPerCyc MispBrPerCyc        MR     MPKI      CycWP   CycWPAvg   CycWPPKI\n");
-      uint64_t my_instr_count = 0;
-      uint64_t my_cycle_count = 0;
-      uint64_t my_br_count = 0;
-      uint64_t my_br_mispred_count = 0;
-      uint64_t my_wpc_count = 0;
-      for(int epoch_index = num_insts_per_epoch.size() -1; epoch_index >= 0; epoch_index--)
-      {
-           my_instr_count       += num_insts_per_epoch.at(epoch_index);
-           my_cycle_count       += num_cycles_per_epoch.at(epoch_index);
-           my_br_count          += meas_conddir_n_per_epoch.at(epoch_index);
-           my_br_mispred_count  += meas_conddir_m_per_epoch.at(epoch_index);
-           my_wpc_count         += meas_cycles_on_wrong_path_per_epoch.at(epoch_index);
-           if(my_instr_count > target_instr_count)
-           {
-               break;
-           }
-      }
-      const double cyc_wp_avg =  (my_br_mispred_count == 0) ? 0.00 : (double)my_wpc_count/(double)my_br_mispred_count;
-      const double cyc_wp_pki =  (double)my_wpc_count*1000/(double)my_instr_count;
-      printf("%12ld %12ld %8.4f %10ld %10ld %8.4lf %12.4lf %8.4lf%% %8.4lf %10ld %10.4lf %10.4lf\n", my_instr_count, my_cycle_count, (double)my_instr_count/(double)my_cycle_count, my_br_count, my_br_mispred_count, (double)(my_br_count)/(double)(my_cycle_count), (double)(my_br_mispred_count)/(double)(my_cycle_count), 100.0*((double)(my_br_mispred_count)/(double)(my_br_count)), 1000.0*((double)(my_br_mispred_count)/(double)(my_instr_count)), my_wpc_count, cyc_wp_avg, cyc_wp_pki);
-      printf("-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------\n");
-   }
-
-   const uint64_t total_instr = std::accumulate(num_insts_per_epoch.begin(), num_insts_per_epoch.end(), 0); // # mispredicted jumps, return
-   {
-      const uint64_t target_instr_count = total_instr/2;
-      printf("\n---------------------------------------------------------DIRECT CONDITIONAL BRANCH PREDICTION MEASUREMENTS (50 Perc instructions)---------------------------------------------------\n");
-      printf("       Instr       Cycles      IPC      NumBr     MispBr BrPerCyc MispBrPerCyc        MR     MPKI      CycWP   CycWPAvg   CycWPPKI\n");
-      uint64_t my_instr_count = 0;
-      uint64_t my_cycle_count = 0;
-      uint64_t my_br_count = 0;
-      uint64_t my_br_mispred_count = 0;
-      uint64_t my_wpc_count = 0;
-      for(int epoch_index = num_insts_per_epoch.size() -1; epoch_index >= 0; epoch_index--)
-      {
-           my_instr_count       += num_insts_per_epoch.at(epoch_index);
-           my_cycle_count       += num_cycles_per_epoch.at(epoch_index);
-           my_br_count          += meas_conddir_n_per_epoch.at(epoch_index);
-           my_br_mispred_count  += meas_conddir_m_per_epoch.at(epoch_index);
-           my_wpc_count         += meas_cycles_on_wrong_path_per_epoch.at(epoch_index);
-           if(my_instr_count > target_instr_count)
-           {
-               break;
-           }
-      }
-      const double cyc_wp_avg =  (my_br_mispred_count == 0) ? 0.00 : (double)my_wpc_count/(double)my_br_mispred_count;
-      const double cyc_wp_pki =  (double)my_wpc_count*1000/(double)my_instr_count;
-      printf("%12ld %12ld %8.4f %10ld %10ld %8.4lf %12.4lf %8.4lf%% %8.4lf %10ld %10.4lf %10.4lf\n", my_instr_count, my_cycle_count, (double)my_instr_count/(double)my_cycle_count, my_br_count, my_br_mispred_count, (double)(my_br_count)/(double)(my_cycle_count), (double)(my_br_mispred_count)/(double)(my_cycle_count), 100.0*((double)(my_br_mispred_count)/(double)(my_br_count)), 1000.0*((double)(my_br_mispred_count)/(double)(my_instr_count)), my_wpc_count, cyc_wp_avg, cyc_wp_pki);
-      printf("------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------\n");
-   }
-
-   {
-      const uint64_t total_instr = std::accumulate(num_insts_per_epoch.begin(), num_insts_per_epoch.end(), 0);  // # mispredicted jumps, return
-      const uint64_t target_instr_count = total_instr;
-      printf("\n-------------------------------------DIRECT CONDITIONAL BRANCH PREDICTION MEASUREMENTS (Full Simulation i.e. Counts Not Reset When Warmup Ends)-------------------------------------\n");
-      printf("       Instr       Cycles      IPC      NumBr     MispBr BrPerCyc MispBrPerCyc        MR     MPKI      CycWP   CycWPAvg   CycWPPKI\n");
-      uint64_t my_instr_count = 0;
-      uint64_t my_cycle_count = 0;
-      uint64_t my_br_count = 0;
-      uint64_t my_br_mispred_count = 0;
-      uint64_t my_wpc_count = 0;
-      for(int epoch_index = num_insts_per_epoch.size() -1; epoch_index >= 0; epoch_index--)
-      {
-           my_instr_count       += num_insts_per_epoch.at(epoch_index);
-           my_cycle_count       += num_cycles_per_epoch.at(epoch_index);
-           my_br_count          += meas_conddir_n_per_epoch.at(epoch_index);
-           my_br_mispred_count  += meas_conddir_m_per_epoch.at(epoch_index);
-           my_wpc_count         += meas_cycles_on_wrong_path_per_epoch.at(epoch_index);
-           if(my_instr_count > target_instr_count)
-           {
-               break;
-           }
-      }
-      const double cyc_wp_avg =  (my_br_mispred_count == 0) ? 0.00 : (double)my_wpc_count/(double)my_br_mispred_count;
-      const double cyc_wp_pki =  (double)my_wpc_count*1000/(double)my_instr_count;
-      printf("%12ld %12ld %8.4f %10ld %10ld %8.4lf %12.4lf %8.4lf%% %8.4lf %10ld %10.4lf %10.4lf\n", my_instr_count, my_cycle_count, (double)my_instr_count/(double)my_cycle_count, my_br_count, my_br_mispred_count, (double)(my_br_count)/(double)(my_cycle_count), (double)(my_br_mispred_count)/(double)(my_cycle_count), 100.0*((double)(my_br_mispred_count)/(double)(my_br_count)), 1000.0*((double)(my_br_mispred_count)/(double)(my_instr_count)), my_wpc_count, cyc_wp_avg, cyc_wp_pki);
-      printf("------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------\n");
-   }
-
-
-   if(PRINT_PER_EPOCH_STATS)
-   {
-      printf("EPOCH COUNT  = %lu\n", num_insts_per_epoch.size());
-      printf("\n-------------------------------------------------------------DIRECT CONDITIONAL BRANCH PREDICTION PER EPOCH MEASUREMENTS------------------------------------------------------------\n");
-      printf("EPOCH       Instr       Cycles      IPC      NumBr     MispBr BrPerCyc MispBrPerCyc        MR     MPKI      CycWP   CycWPAvg   CycWPPKI\n");
-      for(uint64_t epoch_index = 0; epoch_index < num_insts_per_epoch.size(); epoch_index++)
-      {
-           const uint64_t my_instr_count = num_insts_per_epoch.at(epoch_index);
-           const uint64_t my_cycle_count = num_cycles_per_epoch.at(epoch_index);
-           const uint64_t my_br_count = meas_conddir_n_per_epoch.at(epoch_index);
-           const uint64_t my_br_mispred_count = meas_conddir_m_per_epoch.at(epoch_index);
-           const uint64_t my_wpc_count = meas_cycles_on_wrong_path_per_epoch.at(epoch_index);
-           const double cyc_wp_avg =  (my_br_mispred_count == 0) ? 0.00 : (double)my_wpc_count/(double)my_br_mispred_count;
-           const double cyc_wp_pki =  (double)my_wpc_count*1000/(double)my_instr_count;
-           printf("%5ld %12ld %12ld %8.4f %10ld %10ld %8.4lf %12.4lf %8.4lf%% %8.4lf %10ld %10.4lf %10.4lf\n", epoch_index, my_instr_count, my_cycle_count, (double)my_instr_count/(double)my_cycle_count, my_br_count, my_br_mispred_count, (double)(my_br_count)/(double)(my_cycle_count), (double)(my_br_mispred_count)/(double)(my_cycle_count), 100.0*((double)(my_br_mispred_count)/(double)(my_br_count)), 1000.0*((double)(my_br_mispred_count)/(double)(my_instr_count)), my_wpc_count, cyc_wp_avg, cyc_wp_pki);
-      }
-      printf("------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------\n");
-   }
+    if (PRINT_PER_EPOCH_STATS) {
+        printf("EPOCH COUNT  = %zu\n", epochs);
+        printf("\n-------------------------------------------------------------DIRECT CONDITIONAL BRANCH PREDICTION PER EPOCH MEASUREMENTS------------------------------------------------------------\n");
+        printf("EPOCH%s\n", columns);
+        for (size_t i = 0; i < epochs; ++i) {
+            printf("%5zu ", i);
+            epoch(i).print();
+        }
+        puts(line);
+    }
 }

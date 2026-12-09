@@ -67,6 +67,8 @@
 // SIMD registers are encoded 32-63
 
 #include <fstream>
+#include <memory>
+#include <stdexcept>
 #include <algorithm>
 #include <iostream>
 #include <vector>
@@ -126,7 +128,7 @@ struct db_t
         }
         //if(insn_class == InstClass::condBranchInstClass || insn_class == InstClass::uncondDirectBranchInstClass || insn_class == InstClass::uncondIndirectBranchInstClass)
         if(is_br(entry.insn_class))
-            os << " ( tkn:" << (entry.next_pc != entry.pc + 4) << " tar: 0x" << std::hex << entry.next_pc << ") " << std::dec;
+            os << " ( tkn:" << entry.is_taken << " tar: 0x" << std::hex << entry.next_pc << ") " << std::dec;
 
         if(entry.A.valid)
         {
@@ -208,7 +210,7 @@ struct TraceReader
             mPc = mNextPc = 0xdeadbeef;
             mEffAddr = 0xdeadbeef;
             mMemSize = 0;
-            mBaseUpdReg = 0;
+            mBaseUpd = 0;
             mHasRegOffset = 0;
             mType = InstClass::undefInstClass;
             mTaken = false;
@@ -359,63 +361,27 @@ struct TraceReader
         }
     };
 
-    gz::igzstream * dpressed_input;
-
-    // Buffer to hold trace instruction information
+    std::unique_ptr<gz::igzstream> owned_input;
+    std::istream *dpressed_input;
     Instr mInstr;
+    uint16_t mTotalPieces = 0, mMemPieces = 0, mProcessedPieces = 0;
+    uint64_t nInstr = 0;
 
-    // Expected total pieces of an instr
-    uint8_t mTotalPieces;
-    // Expected MemPieces
-    uint8_t mMemPieces;
-    // Pieces processed so far 
-    uint8_t mProcessedPieces;
+    // Each emitted register piece retains its own logical destination and value.
+    // Byte ranges refer to the encoded memory access, before any base-update uop.
+    struct Piece { uint8_t reg; uint64_t value; unsigned offset = 0, size = 0; };
+    std::vector<Piece> pieces;
 
-    // There are bookkeeping variables for trace instructions that necessitate the creation of several objects.
-    // Specifically, load pair yields two objects with different register outputs, but SIMD instructions also yield
-    // multiple objects but they have the same register output, although one has the low 64-bit and one has the high 64-bit.
-    // Thus, for load pair, first piece will have mCrackRegIdx 0 (first output of trace instruction) and second will have mCrackRegIdx 1
-    // (second output of trace instruction). However, in both cases, since outputs are 64-bit, mCrackValIdx will remain 0.
-    // Conversely, both pieces of a SIMD instruction will have mCrackRegIdx 0 (since SIMD instruction has a single 128-bit output), but first piece
-    // will have mCrackValIdx 0 (low 64-bit) and second piece will have mCrackValIdx 1 (high 64-bit).
-    uint8_t mCrackRegIdx;
-    uint8_t mCrackValIdx;
-
-    // Inverse of memory size multiplier for each piece. E.g., a 128-bit access will have size 16, and each piece will have size 8 (16 * 1/2).
-    uint8_t mSizeFactor;
-
-    // Number of instructions processed so far.
-    uint64_t nInstr;
-
-    // This simply tracks how many lanes one SIMD register have been processed.
-    // In this case, since SIMD is 128 bits and pieces output 64 bits, if it is pair and we are creating an instruction object from a trace instruction, this means that
-    // the output of the instruction object will contain the low order bits of the SIMD register.
-    // If it is odd, it means that it will contain the high order bits of the SIMD register.
-    uint8_t start_fp_reg;
-
-    // Note that there is no check for trace existence, so modify to suit your needs.
-    TraceReader(const char * trace_name)
+    explicit TraceReader(std::istream &input) : dpressed_input(&input) {}
+    explicit TraceReader(const char *name)
+        : owned_input(std::make_unique<gz::igzstream>(name, std::ios::in | std::ios::binary)),
+          dpressed_input(owned_input.get())
     {
-        dpressed_input = new gz::igzstream();
-        dpressed_input->open(trace_name, std::ios_base::in | std::ios_base::binary);
-
-        mTotalPieces = 0;
-        mMemPieces = 0;
-        mCrackRegIdx = 0;
-        mCrackValIdx = 0;
-        mProcessedPieces = 0;
-        mSizeFactor = 0;
-        nInstr = 0;
-        start_fp_reg = 0;
+        if (!owned_input->rdbuf()->is_open())
+            throw std::runtime_error(std::string("Cannot open trace ") + name);
     }
 
-    ~TraceReader()
-    {
-        if(dpressed_input)
-            delete dpressed_input;
-
-        std::cout  << " Read " << nInstr << " instrs " << std::endl;
-    }
+    ~TraceReader() { std::cout << " Read " << nInstr << " instrs " << std::endl; }
 
     // This is the main API function
     // There is no specific reason to call the other functions from without this file.
@@ -618,55 +584,43 @@ struct TraceReader
         else if(!is_store(mInstr.mType) && mInstr.mNumOutRegs >= 1)
         {
             inst->D.valid = true;
-            // Flag register is considered to be INT
-            inst->D.is_int = reg_is_int(mInstr.mOutRegs.at(mCrackRegIdx));
-            inst->D.log_reg = mInstr.mOutRegs[mCrackRegIdx];
-            inst->D.value = mInstr.mOutRegsValues.at(mCrackValIdx);
-            // if SIMD register, we processed one more 64-bit lane.
-            if(!inst->D.is_int)
-                start_fp_reg++;
-            else
-                start_fp_reg = 0;
+            const auto &piece = pieces.at(mProcessedPieces);
+            inst->D.is_int = reg_is_int(piece.reg);
+            inst->D.log_reg = piece.reg;
+            inst->D.value = piece.value;
         }
         else
         {
             inst->D.valid = false;
-            start_fp_reg = 0;
         }
 
         inst->is_load = create_base_update_op ? false : mInstr.mType == InstClass::loadInstClass;
         inst->is_store = create_base_update_op ? false : mInstr.mType == InstClass::storeInstClass;
-        inst->addr = mInstr.mEffAddr + (mProcessedPieces * mSizeFactor);
-        inst->size = std::max((uint64_t)1, (uint64_t)mSizeFactor);
-
-        assert(inst->size || !(inst->is_load || inst->is_store));
-        assert(mProcessedPieces < mTotalPieces);
-
-        // At this point, if mProcessedPieces is 0, the next statements will have no effect.
-        mProcessedPieces++;
-        inst->is_last_piece = mProcessedPieces == mTotalPieces;
-
-        // If there are more output registers to be processed and they are SIMD
-        if(mInstr.mNumOutRegs > mCrackRegIdx && !reg_is_int(mInstr.mOutRegs.at(mCrackRegIdx)))
-        {
-            // Next output value is in the next 64-bit lane
-            mCrackValIdx++;
-            // If we processed the high-order bits of the current SIMD register, the next output is a different register
-            if(start_fp_reg % 2 == 0)
-                mCrackRegIdx++;
+        inst->addr = mInstr.mEffAddr;
+        inst->size = 1;
+        if (inst->is_load || inst->is_store) {
+            const auto &piece = pieces.at(mProcessedPieces);
+            inst->addr += piece.offset;
+            inst->size = piece.size;
         }
-        // If there are more output INT registers, go to next value and next register name
-        else
-        {
-            mCrackValIdx++;
-            mCrackRegIdx++;
-        }
-
+        inst->is_last_piece = ++mProcessedPieces == mTotalPieces;
         return inst;
     }
 
     // Read bytes from the trace and populate a buffer object.
     // Returns true if something was read from the trace, false if we the trace is over.
+    [[noreturn]] void trace_read_error() const
+    {
+        std::cerr << "Incomplete or unreadable trace record after " << nInstr << " instructions" << std::endl;
+        std::exit(EXIT_FAILURE);
+    }
+
+    template <class T>
+    void read_field(T &field)
+    {
+        if (!dpressed_input->read(reinterpret_cast<char *>(&field), sizeof(field))) trace_read_error();
+    }
+
     bool readInstr()
     {
         // Trace Format :
@@ -693,180 +647,145 @@ struct TraceReader
         // Int registers are encoded 0-30(GPRs), 31(Stack Pointer Register), 64(Flag Register), 65(Zero Register)
         // SIMD registers are encoded 32-63
         mInstr.reset();
-        start_fp_reg = 0;
+        pieces.clear();
 
         dpressed_input->read((char*) &mInstr.mPc, sizeof(mInstr.mPc));
 
-        if(dpressed_input->eof())
+        if(dpressed_input->eof() && dpressed_input->gcount() == 0 && !dpressed_input->bad())
         {
             std::cout<<"EOF"<<std::endl;
             return false;
         }
 
+        if (!*dpressed_input) trace_read_error();
         // reset bookkeeping variables
         mTotalPieces = 0;
         mMemPieces = 0;
         mProcessedPieces = 0;
-        mSizeFactor = 1;
-        mCrackRegIdx = 0;
-        mCrackValIdx = 0;
-
         // default NextPc
         mInstr.mNextPc = mInstr.mPc + 4;
 
-        dpressed_input->read((char*) &mInstr.mType, sizeof(mInstr.mType));
+        read_field(mInstr.mType);
 
-        assert(mInstr.mType != InstClass::undefInstClass);
+        if (mInstr.mType == InstClass::undefInstClass ||
+            mInstr.mType > InstClass::ReturnInstClass) trace_read_error();
 
         //EffAddr is the base address
         if(mInstr.mType == InstClass::loadInstClass || mInstr.mType == InstClass::storeInstClass)
         {
-            dpressed_input->read((char*) &mInstr.mEffAddr, sizeof(mInstr.mEffAddr));
-            dpressed_input->read((char*) &mInstr.mMemSize, sizeof(mInstr.mMemSize));
-            dpressed_input->read((char*) &mInstr.mBaseUpd, sizeof(mInstr.mBaseUpd));
+            read_field(mInstr.mEffAddr);
+            read_field(mInstr.mMemSize);
+            read_field(mInstr.mBaseUpd);
+            if (mInstr.mMemSize == 0 || mInstr.mBaseUpd > 1) trace_read_error();
             if(mInstr.mType == InstClass::storeInstClass)
             {
-                dpressed_input->read((char*) &mInstr.mHasRegOffset, sizeof(mInstr.mHasRegOffset));
+                read_field(mInstr.mHasRegOffset);
+                if (mInstr.mHasRegOffset > 1) trace_read_error();
             }
         }
 
         if(is_br(mInstr.mType))
         {
-            dpressed_input->read((char*) &mInstr.mTaken, sizeof(mInstr.mTaken));
-            if(!is_cond_br(mInstr.mType))
-            {
-                assert(mInstr.mTaken);
-            }
+            uint8_t taken;
+            read_field(taken);
+            if (taken > 1 || (!is_cond_br(mInstr.mType) && !taken)) trace_read_error();
+            mInstr.mTaken = taken != 0;
             if(mInstr.mTaken)
             {
-                dpressed_input->read((char*) &mInstr.mNextPc, sizeof(mInstr.mNextPc));
+                read_field(mInstr.mNextPc);
             }
         }
 
-        dpressed_input->read((char*) &mInstr.mNumInRegs, sizeof(mInstr.mNumInRegs));
+        read_field(mInstr.mNumInRegs);
 
         // capture logical src reg
         for(auto i = 0; i != mInstr.mNumInRegs; i++)
         {
             uint8_t inReg;
-            dpressed_input->read((char*) &inReg, sizeof(inReg));
+            read_field(inReg);
+            if (inReg > Offset::ZeroOffset) trace_read_error();
             mInstr.mInRegs.push_back(inReg);
         }
 
-        dpressed_input->read((char*) &mInstr.mNumOutRegs, sizeof(mInstr.mNumOutRegs));
+        read_field(mInstr.mNumOutRegs);
 
         // capture logical dst reg
         for(auto i = 0; i != mInstr.mNumOutRegs; i++)
         {
             uint8_t outReg;
-            dpressed_input->read((char*) &outReg, sizeof(outReg));
+            read_field(outReg);
+            if (outReg > Offset::ZeroOffset) trace_read_error();
             mInstr.mOutRegs.push_back(outReg);
         }
 
-        // assumes 1 piece per logical register output
-        mTotalPieces =  (mInstr.mNumOutRegs > 0) ? mInstr.mNumOutRegs : 1;
+        const bool load = is_load(mInstr.mType);
+        const bool store = is_store(mInstr.mType);
+        if ((!store && mInstr.mNumInRegs > 3) ||
+            (store && (mInstr.mNumInRegs < 1 + mInstr.mHasRegOffset ||
+                       mInstr.mNumOutRegs != mInstr.mBaseUpd)) ||
+            (load && mInstr.mNumOutRegs <= mInstr.mBaseUpd)) trace_read_error();
+        const bool base = mInstr.capture_base_update_log_reg();
+        if (base != (mInstr.mBaseUpd != 0) ||
+            (base && *mInstr.mBaseUpdReg >= Offset::vecOffset)) trace_read_error();
 
-        const bool base_update_present = mInstr.capture_base_update_log_reg();
-
-        uint8_t base_upd_pos_in_out_regs = UINT8_MAX;
-        uint64_t base_upd_val = UINT64_MAX;
-
-        for(auto i = 0; i != mInstr.mNumOutRegs; i++)
-        {
-            uint64_t val;
-
-            dpressed_input->read((char*) &val, sizeof(val));
-
-            const bool matching_base_upd = base_update_present && mInstr.mBaseUpdReg.value() == mInstr.mOutRegs[i];
-            if(matching_base_upd) // capture base_upd_val and skip pushing it to OutRegVal
-            {
-                assert(base_upd_pos_in_out_regs == UINT8_MAX);
-                base_upd_pos_in_out_regs = i;
-                base_upd_val = val;
+        // A vector can emit one or two pieces. Track the mapping when decoding,
+        // because a zero upper half skips that piece without skipping the next reg.
+        std::vector<unsigned> first_piece;
+        std::optional<Piece> base_piece;
+        for (uint8_t reg : mInstr.mOutRegs) {
+            uint64_t low;
+            read_field(low);
+            if (base && reg == *mInstr.mBaseUpdReg) {
+                if (base_piece) trace_read_error();
+                base_piece = Piece{reg, low};
+                continue;
             }
-            else
-            {
-                mInstr.mOutRegsValues.push_back(val);
+            first_piece.push_back(pieces.size());
+            pieces.push_back({reg, low});
+            mInstr.mOutRegsValues.push_back(low);
+            if (!reg_is_int(reg)) {
+                uint64_t upper;
+                read_field(upper);
+                mInstr.mOutRegsValues.push_back(upper);
+                if (upper) pieces.push_back({reg, upper});
+            }
+        }
+        if (base) {
+            if (!base_piece) trace_read_error();
+            auto it = std::find(mInstr.mOutRegs.begin(), mInstr.mOutRegs.end(), base_piece->reg);
+            mInstr.mOutRegs.erase(it);
+            mInstr.mOutRegs.push_back(base_piece->reg);
+            mInstr.mOutRegsValues.push_back(base_piece->value);
+        }
 
-                // if  writing to some FP/SIMD/SVE reg and upper half is non-zero
-                if(!reg_is_int(mInstr.mOutRegs[i]))
-                {
-                    assert(!is_store(mInstr.mType) && "Stores don't expect base updates for FP/SIMD/SVE regs");
-                    dpressed_input->read((char*) &val, sizeof(val));
-                    mInstr.mOutRegsValues.push_back(val);
-                    if(val != 0)
-                    {
-                        mTotalPieces++;
-                    }
+        if (store) {
+            mMemPieces = std::max(1, mInstr.mNumInRegs - 1 - mInstr.mHasRegOffset);
+            if (mInstr.mMemSize % mMemPieces) trace_read_error();
+            unsigned width = mInstr.mMemSize / mMemPieces;
+            for (unsigned i = 0; i < mMemPieces; ++i) pieces.push_back({0, 0, i * width, width});
+        } else if (load) {
+            mMemPieces = pieces.size();
+            unsigned outputs = first_piece.size();
+            first_piece.push_back(pieces.size());
+            for (unsigned dest = 0; dest < outputs; ++dest) {
+                unsigned first = first_piece[dest], lanes = first_piece[dest+1] - first;
+                unsigned offset = mInstr.mMemSize * dest / outputs;
+                unsigned width = mInstr.mMemSize * (dest+1) / outputs - offset;
+                if (width < lanes) trace_read_error();
+                for (unsigned lane = 0; lane < lanes; ++lane) {
+                    pieces[first+lane].offset = offset + width * lane / lanes;
+                    pieces[first+lane].size = width * (lane+1) / lanes - width * lane / lanes;
                 }
             }
         }
-
-        const bool is_macro_op_mem = is_mem(mInstr.mType);
-        // move dst/val to end of dst reg/vals 
-        if(base_update_present)
-        {
-            assert(is_macro_op_mem);
-            assert(base_upd_pos_in_out_regs != UINT8_MAX);
-            assert(mInstr.mOutRegs[base_upd_pos_in_out_regs] == mInstr.mBaseUpdReg.value());
-            if(mInstr.mOutRegs.size() > 1)
-            {
-                mInstr.mOutRegs.erase(mInstr.mOutRegs.begin() + base_upd_pos_in_out_regs);
-                mInstr.mOutRegs.push_back(mInstr.mBaseUpdReg.value());
-            }
-            mInstr.mOutRegsValues.push_back(base_upd_val);
-        }
-        else
-        {
-            assert(base_upd_pos_in_out_regs == UINT8_MAX);
-        }
-
-
-        if(is_store(mInstr.mType) ) // special handling of stores
-        {
-            // allow 1 addr reg, 1 offset reg and 1 value sources for store operations
-            // assumes first input register is the address register in populateNewInstr
-            const uint8_t str_val_regs = mInstr.mNumInRegs - (1 + mInstr.mHasRegOffset); // accounting for store address reg + offset
-            uint8_t true_str_val_regs = (str_val_regs  == 0) ? 1 : str_val_regs;
-            if(mInstr.mMemSize%true_str_val_regs != 0)
-            {
-                std::cout<<"Store! Size:"<<(uint64_t)mInstr.mMemSize<<" Expected value registers"<<(uint64_t)true_str_val_regs<<std::endl;
-                std::cout<<"str_val_regs:"<<(uint64_t)str_val_regs<<" InputRegCount:"<<(uint64_t)mInstr.mNumInRegs<<" REgOffset:"<<(uint64_t)mInstr.mHasRegOffset<<std::endl;
-            }
-            assert(mInstr.mMemSize%true_str_val_regs == 0); // all pieces should be of same size
-            mMemPieces = true_str_val_regs;
-
-            assert(mMemPieces > 0);
-
-            mTotalPieces = mMemPieces + base_update_present;
-            mSizeFactor = mInstr.mMemSize/mMemPieces;
-        }
-        else if(is_load(mInstr.mType))
-        {
-            // for loads, total_pieces included base_update reg already
-            mMemPieces = mTotalPieces - base_update_present;
-            assert(mMemPieces > 0);
-            mSizeFactor = mInstr.mMemSize/mMemPieces;
-        }
-        else
-        {
-            mMemPieces = 0;
-            mSizeFactor = mInstr.mMemSize/mTotalPieces;
-            assert(mSizeFactor == 0);
-        }
-
-        assert(mTotalPieces >= 1);
-        if(base_update_present)
-        {
-            assert(is_macro_op_mem);
-            assert(mMemPieces >= 1);
-            assert(mTotalPieces == (mMemPieces+ base_update_present));
-        }
-
-        if(!is_store(mInstr.mType) )
-        {
-            assert(mInstr.mNumInRegs <= 3);
-        }
+        if (base_piece) pieces.push_back(*base_piece);
+        mTotalPieces = std::max<size_t>(1, pieces.size());
+        // Callback identity represents a piece in one byte.
+        if (mTotalPieces > UINT8_MAX) trace_read_error();
+        // One decoded control transfer must generate exactly one predictor lookup,
+        // update and redirect decision. Multi-output control instructions need a
+        // defined nonbranch-piece expansion before they can be modeled.
+        if (is_br(mInstr.mType) && mTotalPieces != 1) trace_read_error();
 
         nInstr++;
 

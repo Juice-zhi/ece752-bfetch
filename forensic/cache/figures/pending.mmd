@@ -1,0 +1,8 @@
+flowchart TD
+    C["Same two requests · empty cache<br/>Search 3 cycles, memory 37"] --> H["Host call 1 · prefetch at 90<br/>Allocate 0x2000, ready 130"]
+    H --> A["Host call 2 · demand at 11<br/>Tag matches, search end 14"]
+    A --> V["is_hit reports false, access merges<br/>Return max of 14 and 130 = 130"]
+    C --> R["Chronological call 1 · demand at 11<br/>Line absent, ready 51"]
+    R --> B["Chronological call 2 · prefetch at 90<br/>Line ready, return 93"]
+    V --> D["Same demand data returned at 130 vs 51<br/>79 modeled cycles of difference"]
+    B --> D

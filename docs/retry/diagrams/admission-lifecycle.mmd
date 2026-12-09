@@ -1,0 +1,27 @@
+flowchart TB
+    candidate["Candidate · block and origin load PC"] --> allowed{"Filter admits PC?"}
+    gates{"Recent or queued duplicate?<br/>Queue full?"}
+    allowed -->|"yes or filter disabled"| gates
+    allowed -->|"no"| phase{"N enabled and<br/>Nth blocked candidate?"}
+    phase -->|"no"| stop["Discard"]
+    phase -->|"yes · eligible probe"| gates
+    gates -->|"yes"| stop
+    gates -->|"no"| queue["Enqueue · origin PC"]
+    queue --> slot{"Free load/store slot<br/>in issue window?"}
+    slot -->|"retry next drain"| queue
+    slot -->|"window expired"| stop
+    slot -->|"yes · actual issue"| access{"L1D access"}
+    access -->|"tag present"| red["Redundant · owner unchanged"]
+    access -->|"miss"| alloc["Install prefetch owner and availability time"]
+    alloc -->|"first demand, including late use"| inc["Useful · increment if origin PC ≠ 0"]
+    alloc -->|"untouched eviction"| dec["Unused · decrement if origin PC ≠ 0"]
+    alloc -. "unresolved at end" .-> stats["Probe outcome accounting"]
+    red -.-> stats
+    inc -.-> stats
+    dec -.-> stats
+    classDef base fill:#e8eff4,stroke:#355067,color:#172936
+    classDef extra fill:#d9f2e5,stroke:#237054,stroke-width:2px,color:#102f21
+    classDef sim fill:#f6f0e5,stroke:#8a6842,stroke-dasharray:4 3,color:#382716
+    class candidate,allowed,stop,gates,queue,slot,access,red,alloc,inc,dec base
+    class phase extra
+    class stats sim

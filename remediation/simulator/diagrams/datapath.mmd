@@ -1,0 +1,19 @@
+flowchart TD
+    Pipe["Fetch and rename"] --> Core["Oldest ready demand"]
+    Core --> Port["LDST lane"]
+    Port --> AGEN["Address and store data ready"]
+    AGEN --> SQ["Youngest older store per byte"]
+    AGEN --> L1["L1D tag and pending misses"]
+    SQ --> Done["Load completion"]
+    L1 --> Done
+    Walk["Lookahead block"] --> ARF["Read available ARF value"]
+    ARF --> Gate["Candidate gate and retry phase"]
+    Gate --> Queue["Duplicate check and B-Fetch queue"]
+    Queue --> Arb["Spare LDST slots"]
+    Stride["Stride queue"] --> Arb
+    Arb --> L1
+    L1 --> Mem["L2 then L3 then memory"]
+    Mem --> Fill["Data return and fill"]
+    Fill --> L1
+    L1 --> Feedback["First touch or unused eviction"]
+    Feedback --> Gate

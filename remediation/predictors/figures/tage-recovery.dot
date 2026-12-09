@@ -1,0 +1,16 @@
+digraph TAGE_Recovery {
+  graph [bgcolor="white", pad=.15, margin=0, rankdir=LR]
+  node [shape=plain, fontname="DejaVu Sans"]
+  transitions [label=<
+    <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="2" CELLPADDING="8" BGCOLOR="#eaecf0">
+      <TR><TD COLSPAN="3" ALIGN="LEFT" BGCOLOR="#16324c"><FONT COLOR="white" POINT-SIZE="18"><B>Late loop correction with a younger resolved branch</B></FONT></TD></TR>
+      <TR><TD COLSPAN="3" ALIGN="LEFT" BGCOLOR="#e5eef5">Synthetic callback order · two valid loops in separate entries · younger entry at index 0</TD></TR>
+      <TR><TD BGCOLOR="#e5eef5"><B>Architectural event</B></TD><TD BGCOLOR="#e5eef5"><B>Original</B></TD><TD BGCOLOR="#e5eef5"><B>Repaired</B></TD></TR>
+      <TR><TD ALIGN="LEFT" BGCOLOR="white">Before A fetch</TD><TD BGCOLOR="white">B iteration 1</TD><TD BGCOLOR="white">B iteration 1</TD></TR>
+      <TR><TD ALIGN="LEFT" BGCOLOR="white">A predicts 0 and advances<BR ALIGN="LEFT"/>Actual direction is 1</TD><TD BGCOLOR="white">Checkpoint includes B at 1</TD><TD BGCOLOR="white">Loop undo image includes B at 1</TD></TR>
+      <TR><TD ALIGN="LEFT" BGCOLOR="white">B predicts 0, advances,<BR ALIGN="LEFT"/>then resolves correctly</TD><TD BGCOLOR="white">B iteration 2</TD><TD BGCOLOR="white">B iteration 2<BR/>B event retained behind A</TD></TR>
+      <TR><TD ALIGN="LEFT" BGCOLOR="white">A resolves as 1</TD><TD BGCOLOR="#f9e3db">Restore A’s snapshot<BR/>B iteration 2 → 1</TD><TD BGCOLOR="#dceee8">Restore, correct A, replay B<BR/>B iteration 2 → 2</TD></TR>
+      <TR><TD ALIGN="LEFT" COLSPAN="3" BGCOLOR="#e5eef5">Measured by tests/tage_contract.cc. Rows represent callbacks with no assigned cycle distance.</TD></TR>
+    </TABLE>
+  >]
+}

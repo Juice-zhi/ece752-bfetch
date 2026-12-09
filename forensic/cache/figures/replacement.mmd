@@ -1,0 +1,6 @@
+flowchart TD
+    C["Cold, one set, two ways<br/>w0 invalid rank 0 · w1 invalid rank 1"] --> A["A at 10 · select w1, ready 50<br/>Prefetch-at-LRU keeps A at rank 1"]
+    A --> B["B at 25 · lookup misses"]
+    B -->|"stock maximizes rank"| V["Replace valid A at w1<br/>w0 still invalid · unused A event"]
+    B -->|"diagnostic uses empty way first"| I["Fill w0; move B to LRU<br/>Keep A valid · zero unused events"]
+    C -->|"default MRU control"| M["A promoted at 10; empty w0 now LRU<br/>B fills w0 at 25 · both retained"]

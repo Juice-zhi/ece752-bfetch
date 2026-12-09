@@ -1,0 +1,11 @@
+flowchart TD
+    A["Demand load, store write allocation<br/>or prefetch with modeled request time"] --> L["Cache lookup (C++ access)<br/>Search valid tag in set"]
+    L -->|"tag match"| H["Compute max of search end and ready time<br/>A hit promotes its way to MRU"]
+    H --> U["L1 first demand tag use<br/>Credit recorded owner once"]
+    U --> S["Load checks SQ per byte<br/>All bytes forwarded can bypass cache latency"]
+    L -->|"miss"| V["Choose maximum LRU rank<br/>Recurse on lower cache"]
+    V --> M["Last level · assign memory start<br/>start + memory latency gives ready time"]
+    M --> E["Check displaced owner before install<br/>If untouched and tracked: negative event"]
+    E --> I["Install valid tag + future ready time<br/>Host writes now, no independent fill event"]
+    E --> D["Owner counter writes → future gate<br/>Gate → queue → LD/ST slot → cache"]
+    U --> D

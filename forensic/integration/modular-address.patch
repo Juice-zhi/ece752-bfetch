@@ -1,0 +1,11 @@
+--- a/cbp2025/lib/bfetch.h
++++ b/cbp2025/lib/bfetch.h
+@@ -618,7 +618,7 @@
+             if (!r.valid) continue;
+             uint64_t base;
+             if (!read_arf(r.reg, lookup_cycle, base)) { ++stat_arf_unavailable; continue; }
+-            const uint64_t addr = base + r.offset + static_cast<int64_t>(loop_cnt) * r.loop_delta;
++            const uint64_t addr = base + r.offset + static_cast<uint64_t>(loop_cnt) * static_cast<uint64_t>(r.loop_delta);
+             const uint64_t block = addr & ~63ull;
+             if (truth) {   // compare with the real address of the same load in that block instance
+                 const auto it = std::find_if(truth->begin(), truth->end(), [&r](const auto &l) { return l.first == r.load_pc; });

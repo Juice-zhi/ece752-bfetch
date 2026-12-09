@@ -1,0 +1,14 @@
+sequenceDiagram
+    participant D as Upstream demand
+    participant R as LDST ring
+    participant L as Absolute-cycle ledger
+    D->>D: Fetch at cycle 55689
+    D->>R: Load 5614 starts scan at 55699
+    R->>R: At 55700, slot 2196 holds 6
+    R-->>D: Issue at 55700
+    R-->>L: Observer records ninth grant at 55700
+    D->>R: Load 5615 starts scan at 55699
+    R->>R: At 55700, slot 2196 holds 7
+    R-->>D: Issue at 55700
+    R-->>L: Observer records tenth grant at 55700
+    Note over R,L: Width 8, true grants 10.

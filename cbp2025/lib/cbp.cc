@@ -27,6 +27,9 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <inttypes.h>
 #include <assert.h>
 #include <string.h>
+#include <charconv>
+#include <climits>
+#include <cmath>
 #include "cbp.h"
 #include "trace_reader.h"
 #include "fifo.h"
@@ -35,326 +38,148 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "resource_schedule.h"
 #include "uarchsim.h"
 #include "parameters.h"
+#include "campaign.h"
+#include "predictor_policy.h"
 
 uarchsim_t *sim;
 
-int parseargs(int argc, char ** argv) 
+namespace {
+
+[[noreturn]] void invalid(const std::string &parameter, const std::string &value)
 {
-  int i = 1;
+   fprintf(stderr, "Invalid %s '%s'.\n", parameter.c_str(), value.c_str());
+   exit(EXIT_FAILURE);
+}
 
-  // read optional flags
-  while (i < argc)
-  {
-     if (!strcmp(argv[i], "-d"))
-     {
-        PERFECT_CACHE = true;
-        i++;
-     }
-     else if (!strcmp(argv[i], "-b"))
-     {
-        PERFECT_BRANCH_PRED = true;
-        i++;
-     }
-     //else if (!strcmp(argv[i], "-i"))
-     //{
-     //   PERFECT_INDIRECT_PRED = true;
-     //   i++;
-     //}
-     else if (!strcmp(argv[i], "-P"))
-     {
-        PREFETCHER_ENABLE = true;
-        i++;
-     }
-     else if (!strcmp(argv[i], "-N"))
-     {
-        PREFETCHER_ENABLE = false;   // the stride prefetcher is on by default
-        i++;
-     }
-     else if (!strcmp(argv[i], "-W"))
-     {
-        i++;
-        if (i < argc)
-        {
-           MEM_CYCLES_PER_BLOCK = atoi(argv[i]);
-           i++;
-        }
-        else
-        {
-           printf("Usage: missing memory bandwidth limit: -W <cycles per L3 block transfer>.\n");
-           exit(0);
-        }
-     }
-     else if (!strcmp(argv[i], "-B"))
-     {
-        i++;
-        const char *names[] = {"oracle", "tournament", "core"};
-        int mode = -1;
-        for (int m = 0; m < 3; m++)
-           if (i < argc && !strcmp(argv[i], names[m])) mode = m;
-        if (mode < 0)
-        {
-           printf("Usage: -B <oracle|tournament|core> enables B-Fetch with that lookahead predictor.\n");
-           exit(0);
-        }
-        BFETCH_ENABLE = true;
-        BFETCH_PRED = mode;
-        i++;
-     }
-     else if (!strcmp(argv[i], "-C"))
-     {
-        i++;
-        if (i < argc)
-        {
-           BFETCH_CONF_THRESHOLD = atof(argv[i]);
-           i++;
-        }
-        else
-        {
-           printf("Usage: missing B-Fetch path confidence threshold: -C <threshold>.\n");
-           exit(0);
-        }
-     }
-     else if (!strcmp(argv[i], "-K"))
-     {
-        // B-Fetch knobs as key=value pairs separated by commas, e.g. brtc=4096,mht=2048,width=4,filter=0
-        i++;
-        if (i >= argc)
-        {
-           printf("Usage: missing B-Fetch knobs: -K brtc=<n>,mht=<n>,width=<n>,filter=<0|1>.\n");
-           exit(0);
-        }
-        std::string knobs(argv[i]);
-        size_t start = 0;
-        while (start < knobs.size())
-        {
-           size_t end = knobs.find(',', start);
-           if (end == std::string::npos) end = knobs.size();
-           const std::string kv = knobs.substr(start, end - start);
-           const size_t eq = kv.find('=');
-           const std::string key = kv.substr(0, eq);
-           const uint64_t val = (eq == std::string::npos) ? 0 : strtoull(kv.c_str() + eq + 1, nullptr, 10);
-           if (key == "brtc") BFETCH_BRTC_ENTRIES = val;
-           else if (key == "mht") BFETCH_MHT_ENTRIES = val;
-           else if (key == "width") BFETCH_LA_WIDTH = val;
-           else if (key == "filter") BFETCH_FILTER = (val != 0);
-           else if (key == "filterinit") BFETCH_FILTER_INIT = val;
-           else if (key == "filterthr") BFETCH_FILTER_THRESHOLD = val;
-           else if (key == "probe") BFETCH_PROBE_PERIOD = val;
-           else if (key == "shadow") BFETCH_SHADOW = val;
-           else if (key == "l1pflru") PF_FILL_LRU_L1 = (val != 0);
-           else if (key == "llcpflru") PF_FILL_LRU_LLC = (val != 0);
-           else
-           {
-              printf("Unknown B-Fetch knob '%s'. Known: brtc, mht, width, filter, filterinit, filterthr, probe, shadow, l1pflru, llcpflru.\n", key.c_str());
-              exit(0);
-           }
-           start = end + 1;
-        }
-        i++;
-     }
-     else if (!strcmp(argv[i], "-L"))
-     {
-        i++;
-        if (i < argc)
-        {
-           BFETCH_MAX_DEPTH = atoi(argv[i]);
-           i++;
-        }
-        else
-        {
-           printf("Usage: missing B-Fetch maximum lookahead depth: -L <branches>.\n");
-           exit(0);
-        }
-     }
-     //else if (!strcmp(argv[i], "-f"))
-     //{
-     //   i++;
-     //   if (i < argc)
-     //   {
-     //      PIPELINE_FILL_LATENCY = atoi(argv[i]);
-     //      i++;
-     //   }
-     //   else
-     //   {
-     //      printf("Usage: missing pipeline fill latency: -f <pipeline_fill_latency>.\n");
-     //      exit(0);
-     //   }
-     //}
-     else if (!strcmp(argv[i], "-M"))
-     {
-        i++;
-        if (i < argc)
-        {
-           NUM_LDST_LANES = atoi(argv[i]);
-           i++;
-        }
-        else
-        {
-           printf("Usage: missing # load/store lanes: -M <num_ldst_lanes>.\n");
-           exit(0);
-        }
-     }
-     else if (!strcmp(argv[i], "-A"))
-     {
-        i++;
-        if (i < argc)
-        {
-           NUM_ALU_LANES = atoi(argv[i]);
-           i++;
-        }
-        else
-        {
-           printf("Usage: missing # alu lanes: -A <num_alu_lanes>.\n");
-           exit(0);
-        }
-     }
-     //else if (!strcmp(argv[i], "-s")) {
-     //   WRITE_ALLOCATE = true;
-     // i++;
-     //}
-     else if (!strcmp(argv[i], "-F"))
-     {
-        i++;
-        if (i < argc)
-        {
-           unsigned int temp1, temp2, temp3, temp4, temp5;
-           if (sscanf(argv[i], "%u,%u,%u,%u,%u", &temp1, &temp2, &temp3, &temp4, &temp5) == 5)
-           {
-              FETCH_WIDTH = (uint64_t)temp1;
-              FETCH_NUM_BRANCH = (uint64_t)temp2;
-              FETCH_STOP_AT_INDIRECT = (temp3 ? true : false);
-              FETCH_STOP_AT_TAKEN = (temp4 ? true : false);
-              FETCH_MODEL_ICACHE = (temp5 ? true : false);
-           }
-           else
-           {
-              printf("Usage: missing one or more fetch bundle constraints: -F <fetch_width>,<fetch_num_branch>,<fetch_stop_at_indirect>,<fetch_stop_at_taken>,<fetch_model_icache>.\n");
-              exit(0);
-           }
-           i++;
-        }
-        else
-        {
-           printf("Usage: missing one or more fetch bundle constraints: -F <fetch_width>,<fetch_num_branch>,<fetch_stop_at_indirect>,<fetch_stop_at_taken>,<fetch_model_icache>.\n");
-           exit(0);
-        }
-     }
-     else if (!strcmp(argv[i], "-I"))
-     {
-        i++;
-        if (i < argc)
-        {
-           unsigned int temp1, temp2, temp3;
-           if (sscanf(argv[i], "%u,%u,%u", &temp1, &temp2, &temp3) == 3)
-           {
-              IC_SIZE = (uint64_t)(1 << temp1);
-              IC_ASSOC = (uint64_t)temp2;
-              IC_BLOCKSIZE = (uint64_t)temp3;
-           }
-           else
-           {
-              printf("Usage: missing one or more I$ parameters: -I <log2_size>,<assoc>,<blocksize>.\n");
-              exit(0);
-           }
-           i++;
-        }
-        else
-        {
-           printf("Usage: missing I$ parameters: -I <log2_size>,<assoc>,<blocksize>.\n");
-           exit(0);
-        }
-     }
-     else if (!strcmp(argv[i], "-D"))
-     {
-        i++;
-        if (i < argc)
-        {
-           unsigned int temp1, temp2, temp3, temp4, temp5, temp6, temp7, temp8, temp9, temp10, temp11, temp12, temp13;
-           if (sscanf(argv[i], "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u",
-                      &temp1, &temp2, &temp3, &temp4,
-                      &temp5, &temp6, &temp7, &temp8,
-                      &temp9, &temp10, &temp11, &temp12,
-                      &temp13) == 13)
-           {
-              L1_SIZE = (uint64_t)(1 << temp1);
-              L1_ASSOC = (uint64_t)temp2;
-              L1_BLOCKSIZE = (uint64_t)temp3;
-              L1_LATENCY = (uint64_t)temp4;
+uint64_t decimal(const std::string &name, const std::string &s,
+                 uint64_t low = 0, uint64_t high = UINT64_MAX)
+{
+   uint64_t value = 0;
+   const char *end = s.data() + s.size();
+   const auto result = std::from_chars(s.data(), end, value);
+   if (result.ec != std::errc{} || result.ptr != end || value < low || value > high)
+      invalid(name, s);
+   return value;
+}
 
-              L2_SIZE = (uint64_t)(1 << temp5);
-              L2_ASSOC = (uint64_t)temp6;
-              L2_BLOCKSIZE = (uint64_t)temp7;
-              L2_LATENCY = (uint64_t)temp8;
+std::vector<std::string> fields(const std::string &text)
+{
+   std::vector<std::string> result;
+   size_t start = 0;
+   while (true) {
+      size_t end = text.find(',', start);
+      result.push_back(text.substr(start, end - start));
+      if (end == std::string::npos) return result;
+      start = end + 1;
+   }
+}
 
-              L3_SIZE = (uint64_t)(1 << temp9);
-              L3_ASSOC = (uint64_t)temp10;
-              L3_BLOCKSIZE = (uint64_t)temp11;
-              L3_LATENCY = (uint64_t)temp12;
+void knobs(const std::string &text)
+{
+   for (const auto &kv : fields(text)) {
+      size_t eq = kv.find('=');
+      std::string key = kv.substr(0, eq);
+      std::string value = eq == std::string::npos ? "" : kv.substr(eq + 1);
+      if (key == "probe") BFETCH_PROBE_PERIOD = decimal("B-Fetch probe interval", value);
+      else if (key == "brtc") BFETCH_BRTC_ENTRIES = decimal(key, value, 1, INT_MAX);
+      else if (key == "mht") BFETCH_MHT_ENTRIES = decimal(key, value, 1, INT_MAX);
+      else if (key == "width") BFETCH_LA_WIDTH = decimal(key, value, 1, INT_MAX);
+      else if (key == "filter") BFETCH_FILTER = decimal(key, value, 0, 1);
+      else if (key == "filterinit") BFETCH_FILTER_INIT = decimal(key, value, 0, 7);
+      else if (key == "filterthr") BFETCH_FILTER_THRESHOLD = decimal(key, value, 0, INT_MAX);
+      else if (key == "shadow") BFETCH_SHADOW = decimal(key, value, 0, 2);
+      else if (key == "l1pflru") PF_FILL_LRU_L1 = decimal(key, value, 0, 1);
+      else if (key == "llcpflru") PF_FILL_LRU_LLC = decimal(key, value, 0, 1);
+      else invalid("B-Fetch knob", kv);
+   }
+}
 
-              MAIN_MEMORY_LATENCY = (uint64_t)temp13;
-           }
-           else
-           {
-              printf("Usage: missing one or more L1$, L2$, and L3$ parameters: -D <log2_L1_size>,<L1_assoc>,<L1_blocksize>,<L1_latency>,<log2_L2_size>,<L2_assoc>,<L2_blocksize>,<L2_latency>,<log2_L3_size>,<L3_assoc>,<L3_blocksize>,<L3_latency>,<main_memory_latency>.\n");
-              exit(0);
-           }
-           i++;
-        }
-        else
-        {
-           printf("Usage: missing L1$, L2$, and L3$ parameters: -D <log2_L1_size>,<L1_assoc>,<L1_blocksize>,<L1_latency>,<log2_L2_size>,<L2_assoc>,<L2_blocksize>,<L2_latency>,<log2_L3_size>,<L3_assoc>,<L3_blocksize>,<L3_latency>,<main_memory_latency>.\n");
-           exit(0);
-        }
-     }
-     else if (!strcmp(argv[i], "-E"))
-     {
-        i++;
-        PRINT_PER_EPOCH_STATS = true;
-        if (i < argc)
-        {
-           uint64_t epoch_size_insts;
-           if (sscanf(argv[i], "%lu", &epoch_size_insts) == 1)
-           {
-              EPOCH_SIZE_INSTS = epoch_size_insts;
-           }
-           else
-           {
-              printf("Usage: missing epoch size: -E <epoch_size>\n");
-              exit(0);
-           }
-           i++;
-        }
-        else
-        {
-           printf("Usage: missing epoch size: -E <epoch_size>\n");
-           exit(0);
-        }
-     }
-     else if (!strcmp(argv[i], "-w"))
-     {
-        i++;
-        if (i < argc)
-        {
-           WINDOW_SIZE = atoi(argv[i]);
-           i++;
-        }
-        else
-        {
-           printf("Usage: missing window size: -w <window_size>.\n");
-           exit(0);
-        }
-     }
-     else
-     {
-        break;
-     }
-  }
+void cache_geometry(const std::string &option, const std::vector<std::string> &args, size_t i,
+                    uint64_t &size, uint64_t &assoc, uint64_t &block)
+{
+   size = uint64_t{1} << decimal(option + " size exponent", args[i], 0, 63);
+   assoc = decimal(option + " associativity", args[i+1], 1);
+   block = decimal(option + " block size", args[i+2], 1);
+   // A power-of-two capacity split into power-of-two sets and lines requires
+   // a power-of-two way count. Divide first to avoid overflowing the product.
+   if ((block & (block - 1)) || (assoc & (assoc - 1)) || assoc > size / block)
+      invalid(option + " cache geometry", args[i] + "," + args[i+1] + "," + args[i+2]);
+}
 
-  if (i < argc) {
-     return(i);
-  }
-  else {
-     //printf("usage:\t%s\n[optional: -d to enable perfect data cache]\n\t[optional: -b to enable perfect branch prediction (all branch types)]\n\t[optional: -i to enable perfect indirect-branch prediction]\n\t[optional: -P to enable stride prefetcher in L1D]\n\t[optional: -f <pipeline_fill_latency>]\n\t[optional: -M <num_ldst_lanes>\n\t[optional: -A <num_alu_lanes>\n\t[optional: -F <fetch_width>,<fetch_num_branch>,<fetch_stop_at_indirect>,<fetch_stop_at_taken>,<fetch_model_icache>]\n\t[optional: -I <log2_ic_size>,<ic_assoc>,<ic_blocksize>]\n\t[optional: -D <log2_L1_size>,<L1_assoc>,<L1_blocksize>,<L1_latency>,<log2_L2_size>,<L2_assoc>,<L2_blocksize>,<L2_latency>,<log2_L3_size>,<L3_assoc>,<L3_blocksize>,<L3_latency>,<main_memory_latency>]\n\t[optional: -w <window_size>]\n\t[REQUIRED: .gz trace file]\n\t[optional: contestant's arguments]\n", argv[0]);
+}  // namespace
+
+int parseargs(int argc, char **argv)
+{
+   int i = 1;
+   while (i < argc && argv[i][0] == '-') {
+      const std::string option = argv[i++];
+      if (option == "-d") { PERFECT_CACHE = true; continue; }
+      if (option == "-b") { PERFECT_BRANCH_PRED = true; continue; }
+      if (option == "-P") { PREFETCHER_ENABLE = true; continue; }
+      if (option == "-N") { PREFETCHER_ENABLE = false; continue; }
+      if (i == argc) invalid(option + " missing argument", "");
+      const std::string arg = argv[i++];
+      if (option == "--core-history") CORE_HISTORY_POLICY = core_history_policy(arg);
+      else if (option == "--bfetch-training") BFETCH_TRAINING_POLICY = bfetch_training_policy(arg);
+      else if (option == "-W") MEM_CYCLES_PER_BLOCK = decimal(option, arg, 0, UINT32_MAX);
+      else if (option == "-L") BFETCH_MAX_DEPTH = decimal(option, arg, 0, BFetch::MAX_DEPTH_LIMIT);
+      else if (option == "--memory-disambiguation") {
+         auto policy = parse_memory_disambiguation(arg);
+         if (!policy) invalid(option, arg);
+         MEMORY_DISAMBIGUATION = *policy;
+      }
+      else if (option == "-M") NUM_LDST_LANES = decimal(option, arg);
+      else if (option == "-A") NUM_ALU_LANES = decimal(option, arg);
+      else if (option == "-E") { EPOCH_SIZE_INSTS = decimal(option, arg, 1); PRINT_PER_EPOCH_STATS = true; }
+      else if (option == "-w") WINDOW_SIZE = decimal(option, arg, 1);
+      else if (option == "-B") {
+         if (arg == "oracle") BFETCH_PRED = 0;
+         else if (arg == "tournament") BFETCH_PRED = 1;
+         else if (arg == "core") BFETCH_PRED = 2;
+         else invalid(option, arg);
+         BFETCH_ENABLE = true;
+      } else if (option == "-C") {
+         const char *end = arg.data() + arg.size();
+         auto result = std::from_chars(arg.data(), end, BFETCH_CONF_THRESHOLD);
+         if (result.ec != std::errc{} || result.ptr != end || !std::isfinite(BFETCH_CONF_THRESHOLD)
+             || BFETCH_CONF_THRESHOLD < 0 || BFETCH_CONF_THRESHOLD > 1) invalid(option, arg);
+      } else if (option == "-K") knobs(arg);
+      else if (option == "-F") {
+         const auto f = fields(arg);
+         if (f.size() != 5) invalid(option, arg);
+         FETCH_WIDTH = decimal(option, f[0]);
+         FETCH_NUM_BRANCH = decimal(option, f[1]);
+         FETCH_STOP_AT_INDIRECT = decimal(option, f[2], 0, 1);
+         FETCH_STOP_AT_TAKEN = decimal(option, f[3], 0, 1);
+         FETCH_MODEL_ICACHE = decimal(option, f[4], 0, 1);
+      } else if (option == "-I") {
+         const auto f = fields(arg);
+         if (f.size() != 3) invalid(option, arg);
+         cache_geometry(option, f, 0, IC_SIZE, IC_ASSOC, IC_BLOCKSIZE);
+      } else if (option == "-D") {
+         const auto f = fields(arg);
+         if (f.size() != 13) invalid(option, arg);
+         cache_geometry(option, f, 0, L1_SIZE, L1_ASSOC, L1_BLOCKSIZE);
+         cache_geometry(option, f, 4, L2_SIZE, L2_ASSOC, L2_BLOCKSIZE);
+         cache_geometry(option, f, 8, L3_SIZE, L3_ASSOC, L3_BLOCKSIZE);
+         L1_LATENCY = decimal(option, f[3], 0, UINT32_MAX);
+         L2_LATENCY = decimal(option, f[7], 0, UINT32_MAX);
+         L3_LATENCY = decimal(option, f[11], 0, UINT32_MAX);
+         MAIN_MEMORY_LATENCY = decimal(option, f[12], 0, UINT32_MAX);
+      } else invalid("simulator option", option);
+   }
+   if (i < argc) {
+      if (i + 1 != argc) invalid("trailing argument", argv[i+1]);
+      if ((BFETCH_ENABLE || PREFETCHER_ENABLE) && L1_BLOCKSIZE != 64)
+         invalid("L1 block size for 64-byte prefetcher", std::to_string(L1_BLOCKSIZE));
+      if (L2_BLOCKSIZE < L1_BLOCKSIZE || (FETCH_MODEL_ICACHE && L2_BLOCKSIZE < IC_BLOCKSIZE)
+          || L3_BLOCKSIZE < L2_BLOCKSIZE)
+         invalid("cache geometry", "a lower-level block must cover an upper-level fill");
+      if (BFETCH_SHADOW && (!BFETCH_ENABLE || BFETCH_PRED != 0))
+         invalid("shadow mode", "requires oracle lookahead");
+      validate_predictor_policies(CORE_HISTORY_POLICY, BFETCH_ENABLE, BFETCH_PRED == 2, BFETCH_SHADOW != 0);
+      return i;
+   } else {
      printf("usage:\t%s\n"
              //"\t[optional: -v to enable value prediction]\n", 
              //"\t[optional: -p to enable perfect value prediction (if -v also specified)]\n",
@@ -364,6 +189,7 @@ int parseargs(int argc, char ** argv)
              "\t[optional: -P to enable stride prefetcher in L1D (on by default)]\n"
              "\t[optional: -N to disable the stride prefetcher]\n"
              "\t[optional: -W <cycles> main memory bandwidth, one L3 block transfer per <cycles>, default unlimited]\n"
+             "\t[optional: --memory-disambiguation <conservative|ideal_disjoint>, legacy default conservative]\n"
              "\t[optional: -B <oracle|tournament|core> to enable B-Fetch with that lookahead predictor]\n"
              "\t[optional: -C <threshold> B-Fetch path confidence threshold, default 0.75]\n"
              "\t[optional: -L <branches> B-Fetch maximum lookahead depth, default 32]\n"
@@ -379,35 +205,34 @@ int parseargs(int argc, char ** argv)
              "\t[optional: -w <window_size>]\n"
              "\t[optional: -E <epoch_size_insts> to enable dumping per-epoch conditional branch info\n"
              "\t[REQUIRED: .gz trace file]\n", argv[0]);
-     exit(0);
+     exit(EXIT_FAILURE);
   }
 }
 
-int main(int argc, char ** argv)
+static int simulate(int argc, char **argv)
 {
-  int i = parseargs(argc, argv);
-  TraceReader reader(argv[i]);
-
-  // Need to create simulator after parsing arguments (for global parameters).
-  sim = new uarchsim_t;
- 
-  // Get to next (optional) argument after trace filename.
-  i++;
-  //if (i < argc)
-  //   beginPredictor((argc - i), &(argv[i]));
-  //else
-  //   beginPredictor(0, (char **)NULL);
-
-  //if (i < argc)
-  //   beginCondDirPredictor((argc - i), &(argv[i]));
-  //else
-  //   beginCondDirPredictor(0, (char **)NULL);
+  std::unique_ptr<Campaign> campaign;
+  std::unique_ptr<TraceReader> input;
+  if (argc > 1 && std::string_view(argv[1]) == "--campaign-input") {
+     campaign = std::make_unique<Campaign>(argc, argv);
+     input = std::make_unique<TraceReader>(campaign->trace());
+  } else {
+     int i = parseargs(argc, argv);
+     input = std::make_unique<TraceReader>(argv[i]);
+  }
+  TraceReader &reader = *input;
+  auto model = std::make_unique<uarchsim_t>(campaign != nullptr);
+  sim = model.get();
   beginCondDirPredictor();
+  if (campaign) {
+     sim->begin_measurement(campaign->warmup(), campaign->instructions());
+     campaign->check_settings(*sim);
+  }
 
   // With B-Fetch on, read the trace ahead of the simulated instruction so that brecs holds the
   // next branch to be simulated and enough true branches after it for the oracle lookahead and
   // for checking every lookahead against the real path. Timing is unaffected.
-  std::deque<db_t *> ahead;
+  std::deque<std::unique_ptr<db_t>> ahead;
   std::deque<BranchRecord> brecs;
   const size_t branches_needed = BFETCH_ENABLE ? (BFETCH_MAX_DEPTH + 2) : 0;
   bool trace_done = false;
@@ -416,7 +241,7 @@ int main(int argc, char ** argv)
      {
         db_t *next = reader.get_inst();
         if (next == nullptr) { trace_done = true; break; }
-        ahead.push_back(next);
+        ahead.emplace_back(next);
         if (!BFETCH_ENABLE) continue;
         if (is_br(next->insn_class))
         {
@@ -438,37 +263,27 @@ int main(int argc, char ** argv)
   };
   sim->set_branch_records(&brecs);
   refill();
-  db_t *inst = ahead.empty() ? nullptr : ahead.front();
-
-  //bool dump_activity = true;
-  //uint64_t current_fetch_cycle = 0;
-  while (inst != nullptr)
-  {
+  while (!ahead.empty()) {
+      const auto inst = std::move(ahead.front());
       ahead.pop_front();
-      //const bool logging_activated = (LOG_LEVEL != 0) && (current_fetch_cycle>= LOG_START_CYCLE) && (current_fetch_cycle<=LOG_END_CYCLE);
-      //if(logging_activated && dump_activity)
-      //{
-      //    std::cout<<"======================================================= Begin "<<current_fetch_cycle<<"=======================================================\n";
-      //    dump_activity = false;
-      //}
-
-      sim->step(inst);
-
-      //const uint64_t next_fetch_cycle = sim->get_current_fetch_cycle();
-      //if(logging_activated && next_fetch_cycle != current_fetch_cycle)
-      //{
-      //    dump_activity = true;
-      //    std::cout<<"======================================================= End "<<current_fetch_cycle<<"->"<<next_fetch_cycle<<"=======================================================\n";
-      //}
-      //current_fetch_cycle = next_fetch_cycle;
-      if (BFETCH_ENABLE && is_br(inst->insn_class))
-         brecs.pop_front();   // this branch is behind us now
-      delete inst;
+      sim->step(inst.get());
+      if (BFETCH_ENABLE && is_br(inst->insn_class)) brecs.pop_front();
       refill();
-      inst = ahead.empty() ? nullptr : ahead.front();
   }
 
+  sim->finish();
   endPredictor();
   endCondDirPredictor();
-  sim->output();
+  if (campaign) campaign->emit(*sim, reader.nInstr);
+  else sim->output();
+  return EXIT_SUCCESS;
+}
+
+int main(int argc, char **argv) {
+  try {
+     return simulate(argc, argv);
+  } catch (const std::exception &error) {
+     fprintf(stderr, "Simulation failed: %s\n", error.what());
+     return EXIT_FAILURE;
+  }
 }

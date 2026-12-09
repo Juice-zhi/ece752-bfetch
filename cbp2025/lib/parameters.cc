@@ -23,6 +23,10 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 #include <inttypes.h>
+#include "parameters.h"
+
+// Legacy diagnostic CLI follows Task 3A. Campaign inputs specify this explicitly.
+MemoryDisambiguation MEMORY_DISAMBIGUATION = MemoryDisambiguation::Conservative;
 
 bool VP_ENABLE = false;
 bool VP_PERFECT = false;
@@ -58,6 +62,7 @@ uint64_t BFETCH_LA_WIDTH = 1;          // the paper's lookahead predicts one bra
 bool BFETCH_FILTER = true;
 uint64_t BFETCH_FILTER_INIT = 2;
 uint64_t BFETCH_FILTER_THRESHOLD = 3;  // Table II
+uint64_t BFETCH_PROBE_PHASE = 0;
 uint64_t BFETCH_PROBE_PERIOD = 0;    // as in the paper: a blocked load stays blocked
 uint64_t BFETCH_SHADOW = 0;
 

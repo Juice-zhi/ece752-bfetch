@@ -1,0 +1,27 @@
+--- a/cbp2025/lib/bfetch.h
++++ b/cbp2025/lib/bfetch.h
+@@ -437,6 +437,7 @@
+     std::deque<Prefetch> queue;
+     std::array<uint64_t, RECENT_PF_ENTRIES> recent{};
+     int recent_next = 0;
++    size_t recent_size = 0;
+ 
+     uint64_t stat_lookaheads = 0, stat_engine_busy = 0, stat_depth_sum = 0, stat_onpath_depth_sum = 0;
+     std::array<uint64_t, NumStops> stat_stop{};
+@@ -582,7 +583,7 @@
+         } else if (!awaiting_allowed.empty()) {
+             awaiting_allowed.erase(load_pc);
+         }
+-        if (std::find(recent.begin(), recent.end(), block) != recent.end()) {
++        if (std::find(recent.begin(), recent.begin() + recent_size, block) != recent.begin() + recent_size) {
+             ++stat_dup_recent;
+             stat_probe_dup_recent += probe;
+             return;
+@@ -605,6 +606,7 @@
+         auto pos = std::upper_bound(queue.begin(), queue.end(), cycle, [](uint64_t c, const Prefetch &q) { return c < q.cycle_generated; });
+         queue.insert(pos, p);
+         recent[recent_next] = block;
++        recent_size = std::min(recent_size + 1, recent.size());
+         recent_next = (recent_next + 1) % RECENT_PF_ENTRIES;
+         ++stat_queued;
+     }

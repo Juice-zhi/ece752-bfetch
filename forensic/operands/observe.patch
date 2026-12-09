@@ -1,0 +1,38 @@
+--- a/lib/uarchsim.cc
++++ b/lib/uarchsim.cc
+@@ -470,6 +470,8 @@
+  
+    uint64_t exec_cycle = fetch_cycle + PIPELINE_FILL_LATENCY;
+ 
++   uint64_t evidence_floor = exec_cycle;
++   uint64_t evidence_rf1 = RF[1];
+    // instr src register readiness
+    if (inst->A.valid) {
+       assert(inst->A.log_reg < RFSIZE);
+@@ -493,6 +495,7 @@
+       }
+    }
+ 
++   uint64_t evidence_ready = exec_cycle;
+    // Schedule an execution lane. -> earliest an execution lane is available
+    if (inst->is_load || inst->is_store) {
+       if (ldst_lanes) exec_cycle = ldst_lanes->schedule(exec_cycle);
+@@ -502,6 +505,7 @@
+       if (alu_lanes) exec_cycle = alu_lanes->schedule(exec_cycle);
+    }
+ 
++   uint64_t evidence_lane = exec_cycle;
+    const uint64_t agen_cycle = is_mem(inst->insn_class) ? (exec_cycle + 1) : UINT64_MAX;
+ 
+    if (inst->is_load) {
+@@ -632,6 +636,10 @@
+       }
+    }
+ 
++   fprintf(stderr, "seq=%lu pc=%lx fetch=%lu A=%lu B=%lu C=%lu floor=%lu pre_RF1=%lu ready=%lu lane=%lu done=%lu post_RF1=%lu\n",
++           seq_no, inst->pc, fetch_cycle, inst->A.valid ? inst->A.log_reg : UINT64_MAX,
++           inst->B.valid ? inst->B.log_reg : UINT64_MAX, inst->C.valid ? inst->C.log_reg : UINT64_MAX,
++           evidence_floor, evidence_rf1, evidence_ready, evidence_lane, exec_cycle, RF[1]);
+    // Update SQ byte timestamps.
+    if (inst->is_store) {
+       uint64_t data_cache_cycle;

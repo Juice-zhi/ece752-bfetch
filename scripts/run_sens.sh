@@ -23,6 +23,10 @@
 #
 # Logs go to results/sens/<config>/<category>/<trace>.log. Finished runs are skipped, so the script
 # can be restarted. Several copies can share the work. Delete leftover .tmp logs after a crash.
+# Historical recipe. The old restart/coverage scheme cannot certify new results.
+echo "Archived batch driver. Use remediation/campaign/README.md for fresh runs." >&2
+exit 64
+
 set -euo pipefail
 
 JOBS=${1:-8}

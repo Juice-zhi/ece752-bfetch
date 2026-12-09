@@ -22,7 +22,7 @@
 # // Author: Eric Rotenberg (ericro@ncsu.edu)
 
 
-CC = g++
+CC = $(CXX)
 OPT = -O3
 TOP = ..
 INC = -I$(TOP) -I$(TOP)/lib
@@ -31,22 +31,27 @@ DEFINES = -DGZSTREAM_NAMESPACE=gz
 FLAGS = -std=c++17 $(INC) $(LIBS) $(OPT) $(DEFINES)
 
 ifeq ($(DEBUG), 1)
-	CC += -ggdb3
+	DEBUG_FLAGS = -ggdb3
 endif
 
-OBJ = cbp.o my_value_predictor.o parameters.o uarchsim.o cache.o bp.o resource_schedule.o gzstream.o
-DEPS = $(TOP)/cbp.h bfetch.h core_lookahead.h stride_prefetcher.h value_predictor_interface.h sim_common_structs.h my_value_predictor.h trace_reader.h fifo.h parameters.h uarchsim.h cache.h bp.h resource_schedule.h gzstream.h
-
+OBJ = cbp.o campaign.o measurement.o my_value_predictor.o parameters.o uarchsim.o cache.o bp.o resource_schedule.o gzstream.o
 all: libcbp.a
 
-libcbp.a: $(OBJ)
-	ar r $@ $^
+COMPILE_CMD = $(CC) $(DEBUG_FLAGS) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS)
+LINK_CMD = $(AR) rcs
 
-%.o: %.cc $(DEPS)
-	$(CC) $(FLAGS) -c -o $@ $<
+libcbp.a: $(OBJ) .link-options
+	$(LINK_CMD) $@ $(filter-out .link-options,$^)
 
+%.o: %.cc Makefile .compile-options
+	$(COMPILE_CMD) -MMD -MP -c -o $@ $<
 
-.PHONY: clean
+$(foreach o,$(OBJ),$(if $(wildcard $(o:.o=.d)),,$(eval $(o): FORCE)))
+-include $(OBJ:.o=.d)
+
+.PHONY: clean FORCE
+
+include ../build-options.mk
 
 clean:
-	rm -f *.o libcbp.a
+	rm -f .compile-options .link-options *.o *.d libcbp.a

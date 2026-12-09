@@ -22,101 +22,45 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // Author: Eric Rotenberg (ericro@ncsu.edu)
 
 
-#include <inttypes.h>
-#include <assert.h>
 #include "resource_schedule.h"
 
-resource_schedule::resource_schedule(uint64_t width) {
-   base_cycle = 0;
-   this->width = width;
-   depth = SCHED_DEPTH_INCREMENT;
-   sched = new uint64_t[depth];
-   for (uint64_t i = 0; i < depth; i++)
-      sched[i] = 0;
+#include <stdexcept>
+
+resource_schedule::resource_schedule(uint64_t width) : width(width) {
+   if (width == 0)
+      throw std::invalid_argument("resource_schedule requires a positive lane count");
 }
 
-resource_schedule::~resource_schedule() {
-}
+uint64_t resource_schedule::available_cycle(uint64_t start_cycle, uint64_t max_delta) const {
+   if (start_cycle < base_cycle)
+      throw std::logic_error("lane request precedes the scheduler base cycle");
 
-void resource_schedule::resize(uint64_t new_depth) {
-   uint64_t old_depth;
-   uint64_t *old;
-   uint64_t increments;
-   uint64_t i;
-
-   old_depth = depth;
-   old = sched;
-
-   increments = (new_depth/SCHED_DEPTH_INCREMENT);
-   if (new_depth % SCHED_DEPTH_INCREMENT)
-      increments++;
-   depth = increments*SCHED_DEPTH_INCREMENT;
-   assert(depth >= new_depth);
-
-   sched = new uint64_t[depth];
-   for (i = 0; i < old_depth; i++)
-      sched[i] = old[i];
-   for (i = old_depth; i < depth; i++)
-      sched[i] = 0;
-
-   delete[] old;
-}
-
-uint64_t resource_schedule::schedule(uint64_t start_cycle, uint64_t max_delta) 
-{
-   assert(start_cycle >= base_cycle);
-
-   uint64_t limit_cycle = max_delta == MAX_CYCLE ? MAX_CYCLE : start_cycle + max_delta;
-   bool found = false;
-
-   while (!found) {
-      if ((start_cycle - base_cycle + 1) > depth)
-         resize(start_cycle - base_cycle + 1);
-
-      if (sched[MOD_S(start_cycle,depth)] < width) {
-         found = true;
-         sched[MOD_S(start_cycle,depth)]++;
-      }
-      else {
-         start_cycle++;
-         if(start_cycle > limit_cycle)
-         {
-            return MAX_CYCLE;
-         }
-      }
+   auto entry = reservations.lower_bound(start_cycle);
+   uint64_t cycle = start_cycle;
+   // At the first gap all lanes are free. MAX_CYCLE is reserved for failure.
+   while (entry != reservations.end() && entry->first == cycle && entry->second == width) {
+      if (cycle - start_cycle == max_delta)
+         return MAX_CYCLE;
+      ++entry;
+      ++cycle;
    }
-
-   assert(found);
-   return(start_cycle);
+   return cycle;
 }
 
-uint64_t resource_schedule::try_schedule(uint64_t try_cycle)
-{
-   // Calling this assumes all previous events to schedule have been scheduled.
-   assert(try_cycle >= base_cycle);
+uint64_t resource_schedule::schedule(uint64_t start_cycle, uint64_t max_delta) {
+   const auto cycle = available_cycle(start_cycle, max_delta);
+   if (cycle != MAX_CYCLE)
+      ++reservations[cycle];
+   return cycle;
+}
 
-   bool found = false;
-
-   while (!found) {
-      if ((try_cycle - base_cycle + 1) > depth)
-         resize(try_cycle - base_cycle + 1);
-
-      if (sched[MOD_S(try_cycle,depth)] < width) {
-         found = true;
-      }
-      else {
-         try_cycle++;
-      }
-   }
-
-   assert(found);
-   return(try_cycle);
+uint64_t resource_schedule::try_schedule(uint64_t try_cycle) const {
+   return available_cycle(try_cycle, MAX_CYCLE);
 }
 
 void resource_schedule::advance_base_cycle(uint64_t new_base_cycle) {
-   assert(new_base_cycle >= base_cycle);
-   for (uint64_t i = base_cycle; i < new_base_cycle; i++)
-      sched[MOD_S(i,depth)] = 0;
+   if (new_base_cycle < base_cycle)
+      throw std::logic_error("lane scheduler base cycle moved backwards");
+   reservations.erase(reservations.begin(), reservations.lower_bound(new_base_cycle));
    base_cycle = new_base_cycle;
 }
-

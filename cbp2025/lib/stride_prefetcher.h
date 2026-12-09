@@ -66,12 +66,12 @@ struct RPTEntry
     uint64_t tag = 0xdeadbeef;
     uint64_t prev_address = 0xdeadbeef;
     uint64_t current_address = 0xdeadbeef;
-    int64_t stride = -1;
+    uint64_t stride = 0;
     uint64_t lru= 0;
     uint64_t index = -1;
 
     RPTEntry() =default;
-    RPTEntry(PrefetcherState st_, uint64_t t_ , uint64_t p_ , uint64_t c_ , int64_t s_, uint64_t l_, uint64_t i_)
+    RPTEntry(PrefetcherState st_, uint64_t t_ , uint64_t p_ , uint64_t c_ , uint64_t s_, uint64_t l_, uint64_t i_)
     :state(st_)
     ,tag(t_)
     ,prev_address(p_)
@@ -115,6 +115,7 @@ struct Prefetch
     uint64_t address = 0xdeadbeef;
     uint64_t cycle_generated = ~0lu;
     uint64_t pc = 0;   // load the prefetch was made for; B-Fetch's per-load filter learns from it, 0 for stride
+    bool probe = false; // provenance for measurements; never changes issue priority
     //CacheLevel level;
 };
 
@@ -159,7 +160,7 @@ class StridePrefetcher
     // However because we train immediately, there is no need for a count variable.
     void lookahead(uint64_t la_pc, uint64_t cycle)
     {
-        auto entry = std::find_if(rpt.begin(), rpt.end(), [la_pc](RPTEntry& e){ return e.tag == la_pc; });
+        auto entry = std::find_if(rpt.begin(), rpt.end(), [la_pc](RPTEntry& e){ return e.state != PrefetcherState::Invalid && e.tag == la_pc; });
         if(entry == rpt.end())
         {
             return;
@@ -173,7 +174,7 @@ class StridePrefetcher
     void train(const PrefetchTrainingInfo & info)
     {
         spdlog::debug("Prefetcher: Training on LD {}", info);
-        auto entry = std::find_if(rpt.begin(), rpt.end(), [&info](RPTEntry& e){ return e.tag == info.pc; });
+        auto entry = std::find_if(rpt.begin(), rpt.end(), [&info](RPTEntry& e){ return e.state != PrefetcherState::Invalid && e.tag == info.pc; });
         if(entry == rpt.end())
         {
             //Establish a new entry
@@ -192,7 +193,7 @@ class StridePrefetcher
             switch(entry->state){
                 case PrefetcherState::Initial:
                 {
-                    int64_t stride = info.address - entry->current_address;
+                    uint64_t stride = info.address - entry->current_address;
                     if (stride == entry->stride)
                     {
                         entry->state = PrefetcherState::SteadyState;
@@ -210,7 +211,7 @@ class StridePrefetcher
                 break;
                 case PrefetcherState::Transient:
                 {
-                    int64_t stride = info.address - entry->current_address;
+                    uint64_t stride = info.address - entry->current_address;
                     if (stride == entry->stride)
                     {
                         entry->state = PrefetcherState::SteadyState;
@@ -230,7 +231,7 @@ class StridePrefetcher
                 break;
                 case PrefetcherState::SteadyState:
                 {
-                    int64_t stride = info.address - entry->current_address;
+                    uint64_t stride = info.address - entry->current_address;
                     if (stride == entry->stride)
                     {
                         entry->state = PrefetcherState::SteadyState;
@@ -246,7 +247,7 @@ class StridePrefetcher
                 break;
                 case PrefetcherState::NoPrediction:
                 {
-                    int64_t stride = info.address - entry->current_address;
+                    uint64_t stride = info.address - entry->current_address;
                     if (stride == entry->stride)
                     {
                         entry->state = PrefetcherState::Transient;
@@ -302,6 +303,10 @@ class StridePrefetcher
 
         if(it == queue.end())
         {
+            if (queue.size() >= PF_QUEUE_SIZE) {
+                ++stat_queue_full;
+                return;
+            }
             queue.push_back(pf);
             
             // Make extra sure PF are sorted by generation order from oldest to youngest
@@ -355,6 +360,7 @@ class StridePrefetcher
     void put_back(const Prefetch & p)
     {
         ++stat_put_back;
+        --stat_issued;
         queue.push_front(p);
     }
 
@@ -375,12 +381,17 @@ class StridePrefetcher
         }
     }
 
+    uint64_t issued() const { return stat_issued; }
+    uint64_t putbacks() const { return stat_put_back; }
+
     void print_stats()
     {
         std::cout << "Num Trainings :" << std::dec << stat_trainings  <<std::endl;
         std::cout << "Num Prefetches generated :" << stat_generated << std::endl;
         std::cout << "Num Prefetches issued :" << stat_issued << std::endl;
         std::cout << "Num Prefetches filtered by PF queue :" << stat_duplicate_pf_filtered << std::endl;
+        std::cout << "Stride queue full rejections :" << stat_queue_full << std::endl;
+        std::cout << "Stride queue occupancy at measurement end :" << queue.size() << std::endl;
         std::cout << "Num untimely prefetches dropped from PF queue :" << stat_dropped_untimely_pf << std::endl;
         std::cout << "Num prefetches not issued LDST contention :" << stat_put_back << std::endl;
         std::cout << "Num prefetches not issued stride 0 :" << stat_stride_zero << std::endl;
@@ -398,6 +409,7 @@ class StridePrefetcher
     uint64_t stat_duplicate_pf_filtered = 0;
     uint64_t stat_dropped_untimely_pf = 0;
     uint64_t stat_put_back = 0;
+    uint64_t stat_queue_full = 0;
     uint64_t stat_stride_zero = 0;
 
 };

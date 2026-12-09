@@ -1,0 +1,8 @@
+flowchart TD
+ E["Generation cycle 10 · block 0x8000<br/>Blocked owner, period 1, selected"] --> Q["candidate() inserts request and recent address"]
+ Q --> D{"LD/ST resource service<br/>by cycle 42?"}
+ D -->|"yes"| I["Production issue through cache path<br/>Recency suppresses a later copy"]
+ D -->|"no · fixture pops at 43"| X["drop() rolls back issue count<br/>Address stays in recent array"]
+ X --> H["Cycles 44 through 243<br/>200 blocked retries, 200 recent matches"]
+ X -. "cancellation diagnostic" .-> C["Invalidate dropped address<br/>Cycle 44 retries successfully"]
+ H --> F["64 other admissions overwrite ring<br/>Same block issues at 308"]

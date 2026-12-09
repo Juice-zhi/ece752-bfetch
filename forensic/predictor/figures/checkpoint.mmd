@@ -1,0 +1,8 @@
+flowchart TD
+  I["Conditional branch in trace<br/>evaluate predict if enabled"] --> N["Default CBP<br/>BP.predict checkpoints active_hist by ID"]
+  I --> P["Upstream perfect prediction<br/>short circuit skips BP.predict"]
+  N --> U["Execute callback<br/>read saved history by ID"]
+  P --> X["Execute callback<br/>unordered_map::at has no key · abort"]
+  I --> F["Project perfect prediction<br/>always predict and checkpoint"]
+  F --> U
+  F --> G["Suppress fetch penalty under -b<br/>retain predictor accuracy counts"]

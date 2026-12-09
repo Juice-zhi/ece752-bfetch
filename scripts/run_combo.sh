@@ -2,6 +2,10 @@
 # Combined pollution controls for B-Fetch: fewer filter probes, a stricter per-load filter and
 # LRU insertion of prefetches, with oracle and TAGE-SC-L lookahead. Uses bin/cbp_ft.
 #   docker run --rm -v 'E:\ECE752-BFetch:/proj' cbp-dev bash /proj/scripts/run_combo.sh [jobs]
+# Historical recipe. The old restart/coverage scheme cannot certify new results.
+echo "Archived batch driver. Use remediation/campaign/README.md for fresh runs." >&2
+exit 64
+
 set -euo pipefail
 JOBS=${1:-16}
 export OUT=/proj/results/combo

@@ -1,0 +1,103 @@
+diff --git a/cbp2025/lib/bfetch.h b/cbp2025/lib/bfetch.h
+index 6f5320b..56a2a4e 100644
+--- a/cbp2025/lib/bfetch.h
++++ b/cbp2025/lib/bfetch.h
+@@ -7,6 +7,7 @@
+ #include <array>
+ #include <cstdint>
+ #include <cstdio>
++#include <cstdlib>
+ #include <deque>
+ #include <unordered_set>
+ #include <vector>
+@@ -565,6 +566,8 @@ private:
+ 
+     void candidate(uint64_t block, uint64_t load_pc, uint64_t cycle, const TruthLoads *truth)
+     {
++        static const bool observe = std::getenv("BFETCH_AUDIT_OBSERVE") != nullptr;
++        if (observe) fprintf(stderr, "A C %lu %lu %d\n", cycle, load_pc, filter_allows(load_pc));
+         ++stat_candidates;
+         if (truth) {   // does any load of that block instance touch this 64B block?
+             ++stat_onpath_candidates;
+diff --git a/cbp2025/lib/cache.cc b/cbp2025/lib/cache.cc
+index 2c4779e..2131011 100644
+--- a/cbp2025/lib/cache.cc
++++ b/cbp2025/lib/cache.cc
+@@ -119,7 +119,7 @@ uint64_t cache_t::access(uint64_t cycle, bool read, uint64_t addr, bool pf, uint
+             pf_late += (C[index][way].timestamp > (cycle + latency));
+             const block_t &line = C[index][way];
+             if (line.pf_pc || line.pf_probe)
+-               pf_feedback.push_back({line.pf_pc, true, line.pf_probe});
++               pf_feedback.push_back({line.pf_pc, cycle, true, line.pf_probe});
+             C[index][way].pf = false;
+          }
+       }
+@@ -152,7 +152,7 @@ uint64_t cache_t::access(uint64_t cycle, bool read, uint64_t addr, bool pf, uint
+          pf_useless++;
+          const block_t &victim = C[index][victim_way];
+          if (victim.pf_pc || victim.pf_probe)
+-            pf_feedback.push_back({victim.pf_pc, false, victim.pf_probe});
++            pf_feedback.push_back({victim.pf_pc, cycle, false, victim.pf_probe});
+       }
+ 
+       // replace the victim block with the requested block
+diff --git a/cbp2025/lib/cache.h b/cbp2025/lib/cache.h
+index 2b7bd3a..91f483d 100644
+--- a/cbp2025/lib/cache.h
++++ b/cbp2025/lib/cache.h
+@@ -64,6 +64,7 @@ public:
+ 
+ struct PrefetchFeedback {
+     uint64_t pc;
++    uint64_t access_cycle;
+     bool useful;
+     bool probe;     // provenance of the fill, consumed only by measurement
+ };
+diff --git a/cbp2025/lib/uarchsim.cc b/cbp2025/lib/uarchsim.cc
+index a365198..20db4db 100644
+--- a/cbp2025/lib/uarchsim.cc
++++ b/cbp2025/lib/uarchsim.cc
+@@ -656,8 +656,18 @@ void uarchsim_t::step(db_t *inst)
+    if(BFETCH_ENABLE)
+    {
+       drain_prefetches(bfetch);
+-      for (const auto &f : L1.take_pf_feedback())
++      for (const auto &f : L1.take_pf_feedback()) {
++         static const bool observe = std::getenv("BFETCH_AUDIT_OBSERVE") != nullptr;
++         if (observe) fprintf(stderr, "A F %lu %lu %lu %d %d\n",
++                              f.access_cycle, fetch_cycle, f.pc, f.useful, f.probe);
++         if (audit_defer) audit_pending.emplace(f.access_cycle, f);
++         else bfetch.filter_feedback(f.pc, f.useful, f.probe);
++      }
++      while (!audit_pending.empty() && audit_pending.begin()->first <= fetch_cycle) {
++         const auto &f = audit_pending.begin()->second;
+          bfetch.filter_feedback(f.pc, f.useful, f.probe);
++         audit_pending.erase(audit_pending.begin());
++      }
+    }
+ 
+    // Update the instruction count and simulation cycle (max. completion cycle among all scheduled instructions).
+diff --git a/cbp2025/lib/uarchsim.h b/cbp2025/lib/uarchsim.h
+index d8bc987..e2441f0 100644
+--- a/cbp2025/lib/uarchsim.h
++++ b/cbp2025/lib/uarchsim.h
+@@ -112,6 +112,9 @@ struct store_queue_t {
+ 
+ // Class for a microarchitectural simulator.
+ 
++#include <map>
++#include <cstdlib>
++
+ class uarchsim_t {
+    private:
+       // Add your class member variables here to facilitate your limit study.
+@@ -154,6 +157,9 @@ class uarchsim_t {
+       //Prefetcher
+       StridePrefetcher prefetcher;
+       BFetch bfetch;
++      // Audit sensitivity only: multimap preserves insertion order for timestamp ties.
++      std::multimap<uint64_t, PrefetchFeedback> audit_pending;
++      bool audit_defer = std::getenv("BFETCH_AUDIT_DEFER") != nullptr;
+       std::deque<BranchRecord> *brecs = nullptr;   // the next branch to simulate and the true ones after it
+       template <typename PF> void drain_prefetches(PF &pf);
+       // Instruction and cycle counts for IPC.

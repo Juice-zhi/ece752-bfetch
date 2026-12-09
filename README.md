@@ -1,5 +1,7 @@
 # ECE/CS 752 project: B-Fetch with modern branch predictors
 
+The integrated-correctness branch combines chronological CPU and cache timing, predictor isolation and manifest-driven campaigns. The commands, logs and performance numbers below describe the historical project. New experiments require a pinned plan and verification of the exact executable. [Integration record](remediation/integration/) · [Shared simulator](remediation/simulator/README.md) · [Campaign guide](remediation/campaign/README.md)
+
 ## Layout
 
 | Folder | Contents |
@@ -14,6 +16,8 @@
 | `docs/` | `bfetch_design.md` maps the paper to our code, `status_report.docx` is built from `status_report.json` |
 
 ## Setup
+
+For the tested native build, sample regression, resource measurements, and UW deployment pilot, see the [development guide](docs/development.md).
 
 The simulator needs Linux, g++, make and zlib. On Windows we build and run it in Docker.
 
@@ -33,40 +37,38 @@ From Git Bash on Windows, set `MSYS_NO_PATHCONV=1` and pass a Windows path to `-
 
 Useful flags: `-b` perfect branch prediction, `-N` no prefetching, `-d` perfect data cache, `-D` cache sizes and latencies.
 
-## Round 1: prefetching headroom under perfect branch prediction
+## Historical round 1: prefetching headroom under perfect branch prediction
 
 Following the proposal feedback, the focus set is chosen by prefetching headroom alone, with perfect branch prediction.
 
 ```bash
-docker run --rm -v "$PWD:/proj" cbp-dev bash /proj/scripts/run_round1.sh 28
 python scripts/parse_logs.py results/round1 results/round1/runs.csv
 python scripts/round1_summary.py results/round1/runs.csv results/round1/summary.csv
 ```
 
-Each trace runs three times: no prefetching (`-b -N`), stride prefetching (`-b`) and a perfect data cache (`-b -d -N`). `headroom` is how much faster the perfect data cache is than no prefetching, and `stride_capture` is the share of that headroom the stride prefetcher already gets. The full run takes about half an hour with 28 parallel jobs and can be restarted, since finished runs are skipped.
+Each trace runs three times: no prefetching (`-b -N`), stride prefetching (`-b`) and a perfect data cache (`-b -d -N`). `headroom` is how much faster the perfect data cache is than no prefetching, and `stride_capture` is the share of that headroom the stride prefetcher already gets. The archived driver skipped files by name. See the campaign guide for measured worker sizing and validated resumption.
 
-## Main experiment: B-Fetch with each lookahead predictor
+## Historical main experiment: B-Fetch with each lookahead predictor
+
+The [blocked-load retry report](docs/retry/README.md) documents the optional `-K probe=N` extension, its verification, and the trace selection behind the status report's 4% and 23% oracle gains.
 
 The core always uses perfect branch prediction, so only the predictor that drives B-Fetch's lookahead changes between runs. Every trace runs B-Fetch with the oracle, the tournament predictor, TAGE-SC-L (`cbp -B core`) and RUNLTS (`cbp_runlts -B core`), all with `-K brtc=4096,mht=2048,width=4`, plus RUNLTS without prefetching to measure its accuracy. The binaries are frozen in `bin/` so that source changes do not mix into a running batch.
 
 ```bash
-docker run --rm -v "$PWD:/proj" cbp-dev bash /proj/scripts/run_main.sh 28 v1
-docker run --rm -v "$PWD:/proj" -e CONFIGS="bf_runlts bf_tage bf_oracle bf_tourn" cbp-dev bash /proj/scripts/run_main.sh 28 v2 probe=64
 python scripts/parse_logs.py results/main_v1 results/main_v1/runs.csv
 python scripts/main_summary.py results/round1/runs.csv results/main_v1/runs.csv results/main_v1/summary.csv results/round1/candidates_headroom20.txt
 python scripts/report_numbers.py results/main_v1/summary.csv
 ```
 
-`v5` is the main run: the paper's per-load filter with no probes (`probe=0`, the default), started with `ORACLE_EXTRA=shadow=1` so the oracle runs also score TAGE-SC-L, plus `scripts/run_shadow_v5.sh` for RUNLTS. `v1` and `v2` let one blocked filter candidate in 16 or 64 through as a probe, which is not in the paper, and are kept only as a diagnostic. All runs reuse the RUNLTS-only runs of `v1`. Several copies of `run_main.sh` can share a batch, since a run whose `.tmp` log exists is left to the copy that started it.
+`v5` is the main run: the paper's per-load filter with no probes (`probe=0`, the default), started with `ORACLE_EXTRA=shadow=1` so the oracle runs also score TAGE-SC-L, plus `scripts/run_shadow_v5.sh` for RUNLTS. `v1` and `v2` let one blocked filter candidate in 16 or 64 through as a probe, which is not in the paper, and are kept only as a diagnostic. All runs reuse the RUNLTS-only runs of `v1`. The historical driver treated a leftover `.tmp` as a claim. The audit demonstrated missed jobs after interruption.
 
 Results of `v5`, the main run, on all 105 traces: the paper's per-load filter stops 86% of B-Fetch's candidates on the median trace, so B-Fetch slows no trace by more than 1% but the oracle gains at least 5% on only 5 traces (fp_1, infra_1, infra_5, infra_7, int_21). On those, the tournament predictor keeps 38% of the oracle's gain on average, TAGE-SC-L 42% and RUNLTS 44%. Only 38% of B-Fetch's predicted addresses fall in the right block.
 
-## Sensitivity: confidence threshold, table sizes and bandwidth
+## Historical sensitivity: confidence threshold, table sizes and bandwidth
 
 `scripts/run_sens.sh` reruns B-Fetch with the frozen v5 binaries, so the results compare directly with `main_v5`. No code change was needed: `-C`, `-K brtc=,mht=` and `-W` already exist in those binaries.
 
 ```bash
-docker run --rm -v "$PWD:/proj" cbp-dev bash /proj/scripts/run_sens.sh 28
 python scripts/sens_summary.py results/sens results/round1/runs.csv results/main_v5/runs.csv
 ```
 
@@ -74,7 +76,7 @@ python scripts/sens_summary.py results/sens results/round1/runs.csv results/main
 |---|---|---|
 | `conf` | `-C 0.5`, `0.6`, `0.9` (v5 uses 0.75) | tournament, TAGE-SC-L, RUNLTS; the oracle never loses confidence |
 | `tables` | paper's `brtc=256,mht=128`, and `brtc=1024,mht=512` (v5 uses 4096 and 2048) | all four |
-| `bw` | `-W 10` and `-W 20` cycles per 64-byte block (v5 is unlimited) | no prefetching, stride and all four |
+| `bw` | `-W 10` and `-W 20` cycles per LLC block (128 bytes by default, v5 is unlimited) | no prefetching, stride and all four |
 
 By default it runs the 45 traces in `results/round1/candidates_headroom20.txt`, 1305 runs in total. `TRACES=all` runs all 105 traces, and `SETS="conf"` runs one sweep. The summary prints the v5 rows on the same traces as the reference point of each sweep.
 
@@ -95,7 +97,7 @@ Results on the 45 traces, in `results/sens/summary.txt`. Gains are on the 5 focu
 
 Lowering the threshold to 0.5 deepens RUNLTS's lookahead from 7.6 to 11.6 branches but adds under 1 point for the real predictors. The paper's tables cut the oracle's lookahead from 19.9 to 8.7 branches and its gain from 11.3% to 8.5%, so the larger tables matter for the oracle but barely for the real predictors, which the threshold stops earlier anyway. Limiting bandwidth costs the oracle 1.5 to 2.5 points but barely changes the real predictors or stride (12.8% unlimited, 12.7% at `-W 10`, 12.4% at `-W 20` over all 45 traces), so these limits do not bind on these traces. No setting closes the gap to the oracle, so the per-load filter and address accuracy remain the main limits.
 
-## Side tests on cache pollution
+## Historical side tests on cache pollution
 
 | Folder | Script | What varies |
 |---|---|---|

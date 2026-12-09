@@ -1,0 +1,109 @@
+--- a/cbp2016_tage_sc_l.h
++++ b/cbp2016_tage_sc_l.h
+@@ -1131,13 +1131,25 @@
+ 
+         void HistoryUpdate (UINT64 PC, int brtype, bool pred_taken, bool taken, UINT64 nextPC)
+         {
++            HistoryUpdate (PC, brtype, pred_taken, taken, nextPC, active_hist);
++        }
+ 
+-            auto& X = active_hist.phist;
+-            auto& Y = active_hist.ptghist;
++        // Lookahead support for B-Fetch: predict with a private copy of the history and advance
++        // that copy. The tables are only read, and update() recomputes the state it needs from
++        // its own checkpoint, so a lookahead leaves no trace in the predictor.
++        void lookahead_begin (cbp_hist_t& h) const { h = active_hist; }
++        bool lookahead_predict (UINT64 PC, const cbp_hist_t& h) { return predict_using_given_hist (0, 0, PC, h, false/*pred_time_predict*/); }
++        void lookahead_push (UINT64 PC, int brtype, bool taken, UINT64 nextPC, cbp_hist_t& h) { HistoryUpdate (PC, brtype, taken, taken, nextPC, h); }
+ 
+-            auto& H = active_hist.ch_i;
+-            auto& G = active_hist.ch_t[0];
+-            auto& J = active_hist.ch_t[1];
++        void HistoryUpdate (UINT64 PC, int brtype, bool pred_taken, bool taken, UINT64 nextPC, cbp_hist_t& hist)
++        {
++
++            auto& X = hist.phist;
++            auto& Y = hist.ptghist;
++
++            auto& H = hist.ch_i;
++            auto& G = hist.ch_t[0];
++            auto& J = hist.ch_t[1];
+ 
+             //special treatment for indirect  branchs;
+             int maxt = 2;
+@@ -1150,7 +1162,7 @@
+             if (brtype & 1)   // conditional
+             {
+ #ifdef IMLI
+-                active_hist.IMHIST[active_hist.IMLIcount] = (active_hist.IMHIST[active_hist.IMLIcount] << 1) + taken;
++                hist.IMHIST[hist.IMLIcount] = (hist.IMHIST[hist.IMLIcount] << 1) + taken;
+ #endif
+ 
+ #ifdef LOOPPREDICTOR
+@@ -1158,10 +1170,10 @@
+                 if (LVALID)
+                 {
+                     if (pred_taken != predloop)
+-                        ctrupdate (active_hist.WITHLOOP, (predloop == pred_taken), 7);
++                        ctrupdate (hist.WITHLOOP, (predloop == pred_taken), 7);
+                 }
+ 
+-                loopupdate(PC, pred_taken, false/*alloc*/, active_hist.ltable);
++                loopupdate(PC, pred_taken, false/*alloc*/, hist.ltable);
+ #endif
+                 if (nextPC < PC)
+ 
+@@ -1170,14 +1182,14 @@
+                     if (!taken)
+                     {
+                         //exit of the "loop"
+-                        active_hist.IMLIcount = 0;
++                        hist.IMLIcount = 0;
+ 
+                     }
+                     if (taken)
+                     {
+ 
+-                        if (active_hist.IMLIcount < ((1ULL << Im[0]) - 1))
+-                            active_hist.IMLIcount++;
++                        if (hist.IMLIcount < ((1ULL << Im[0]) - 1))
++                            hist.IMLIcount++;
+                     }
+                 }
+             }
+@@ -1187,10 +1199,10 @@
+ 
+             if (brtype & 1)
+             {
+-                active_hist.GHIST = (active_hist.GHIST << 1) + (taken & (nextPC < PC));
+-                active_hist.L_shist[get_local_index(PC)] = (active_hist.L_shist[get_local_index(PC)] << 1) + (taken);
+-                active_hist.S_slhist[get_second_local_index(PC)] = ((active_hist.S_slhist[get_second_local_index(PC)] << 1) + taken) ^ (PC & 15);
+-                active_hist.T_slhist[get_third_local_index(PC)] = (active_hist.T_slhist[get_third_local_index(PC)] << 1) + taken;
++                hist.GHIST = (hist.GHIST << 1) + (taken & (nextPC < PC));
++                hist.L_shist[get_local_index(PC)] = (hist.L_shist[get_local_index(PC)] << 1) + (taken);
++                hist.S_slhist[get_second_local_index(PC)] = ((hist.S_slhist[get_second_local_index(PC)] << 1) + taken) ^ (PC & 15);
++                hist.T_slhist[get_third_local_index(PC)] = (hist.T_slhist[get_third_local_index(PC)] << 1) + taken;
+             }
+ 
+ 
+@@ -1210,16 +1222,16 @@
+                 PATH >>= 1;
+                 //update  history
+                 Y--;  //ptghist
+-                active_hist.ghist[Y & (HISTBUFFERLENGTH - 1)] = DIR;
++                hist.ghist[Y & (HISTBUFFERLENGTH - 1)] = DIR;
+                 X = (X << 1) ^ PATHBIT; //phist
+ 
+ 
+                 // updates to folded histories
+                 for (int i = 1; i <= NHIST; i++)
+                 {
+-                    H[i].update (active_hist.ghist, Y);
+-                    G[i].update (active_hist.ghist, Y);
+-                    J[i].update (active_hist.ghist, Y);
++                    H[i].update (hist.ghist, Y);
++                    G[i].update (hist.ghist, Y);
++                    J[i].update (hist.ghist, Y);
+                 }
+             }
+ 

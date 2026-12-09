@@ -4,6 +4,10 @@
 # exactly the same branches, by lookahead depth.
 #   docker run --rm -v 'E:\ECE752-BFetch:/proj' cbp-dev bash /proj/scripts/run_shadow.sh [jobs]
 # Several copies can share the work: a run whose .tmp log exists is left to the copy that started it.
+# Historical recipe. The old restart/coverage scheme cannot certify new results.
+echo "Archived batch driver. Use remediation/campaign/README.md for fresh runs." >&2
+exit 64
+
 set -euo pipefail
 JOBS=${1:-28}
 export OUT=/proj/results/shadow

@@ -1,0 +1,17 @@
+# Run from a staging directory containing cbp-static and the integer sample.
+universe = vanilla
+executable = cbp-static
+arguments = -b -N -B core -K brtc=4096,mht=2048,width=4 sample_int_trace.gz
+should_transfer_files = YES
+when_to_transfer_output = ON_EXIT
+transfer_input_files = sample_int_trace.gz
+
+requirements = (TARGET.Arch == "X86_64") && (TARGET.OpSys == "LINUX")
+request_cpus = 1
+request_memory = 128MB
+request_disk = 32MB
+
+output = sample.$(ClusterId).$(ProcId).out
+error = sample.$(ClusterId).$(ProcId).err
+log = sample.$(ClusterId).log
+queue 1

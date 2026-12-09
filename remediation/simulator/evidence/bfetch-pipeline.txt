@@ -1,0 +1,23 @@
+g++ (Debian 14.2.0-19) 14.2.0
+Seeded calendar covers 179544 cycles, finite age, cancellation and FIFO issue
+bfetch.h sha256=6d2c5019a857bef9426b395fffeb770d39a70bc424c1f3ef3d367cf8bb034977
+stride_prefetcher.h sha256=815eb88065e52ac56681612dbc82edcca55a5ea7d1d50e2136a5e2b693ed5b47
+bfetch_pipeline.cc sha256=056bfce2b73c9e7a4cff1992b877f1cf1ca55e34269739e2f21bc5a4f8d49375
+flags: -std=c++17 -O0 -g0 -fno-access-control; clean run adds -fsanitize=address,undefined -fno-sanitize-recover=all
+two in-flight dynamic instances score fetch-time tournament, PaCo and indirect target samples
+staged lookup on cycle 11, owner=0 and block=0 retained through MHT replacement; positive@12 opens gate@12, positive@13 leaves earlier query blocked
+walk target learned between groups; width=1/2, full/altered/truncated trace annotations pass
+grant@12 deadline=44 putback@44 expire@45 identical address reissues@47
+audit triple-alias PCs: three alternating crossings each way, one distinct direct recovery
+stride RPT sentinel PC trains correctly, putback cancels issue, bounded FIFO full and expiry pass
+calendar seed=191 N=0 cycles=29924 choices=11235 blocked=7392 queued=1743 issued=1276 expired=461 terminal=6
+calendar seed=191 N=1 cycles=29924 choices=11235 blocked=7392 queued=4833 issued=3556 expired=1272 terminal=5
+calendar seed=191 N=64 cycles=29924 choices=11235 blocked=7392 queued=1831 issued=1346 expired=479 terminal=6
+calendar seed=2025 N=0 cycles=29924 choices=11167 blocked=7587 queued=1707 issued=1248 expired=454 terminal=5
+calendar seed=2025 N=1 cycles=29924 choices=11167 blocked=7587 queued=4830 issued=3585 expired=1239 terminal=6
+calendar seed=2025 N=64 cycles=29924 choices=11167 blocked=7587 queued=1796 issued=1304 expired=487 terminal=5
+detected score-younger-state: FAIL line 63 bf.stat_tournament_cond == 2 && bf.stat_tournament_correct == 0
+detected admit-during-lookup: FAIL line 90 bf.next_event_cycle() == 12 && bf.stat_candidates == 0 && bf.candidates.size() == 1
+detected erase-pc-zero: FAIL line 95 bf.issue(p, 12) && p.address == 0 && p.pc == 0 && !p.probe
+detected retain-canceled-duplicate: FAIL line 186 bf.issue(p, 47) && p.probe && p.address == 0x1000
+detected walk-past-width: FAIL line 150 walk(false, false, 1) == expected

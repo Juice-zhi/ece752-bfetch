@@ -1,0 +1,11 @@
+--- a/cbp2025/lib/bfetch.h
++++ b/cbp2025/lib/bfetch.h
+@@ -278,6 +278,8 @@
+     void drop(const Prefetch &p)
+     {
+         ++stat_dropped_old;
++        for (auto &entry : recent)
++            if (entry == p.address) entry = UINT64_MAX;
+         --stat_issued;
+         stat_probe_expired += p.probe;
+         stat_probe_issued -= p.probe;

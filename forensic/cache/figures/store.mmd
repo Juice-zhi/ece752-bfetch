@@ -1,0 +1,8 @@
+flowchart TD
+    S["Default upstream INT · store #165<br/>PC 3920988 · address 5562096"] --> A["Scheduled execution · 3294"]
+    A --> B["Stock · L1.access at 3294<br/>Return line availability; update SQ bytes"]
+    A --> C["In-order retire · max of exec and older retirement<br/>Window entry records 3508"]
+    C --> D["Single-argument intervention<br/>Search L1 at 3508; retain host call order"]
+    B --> E["Store bytes available for SQ forwarding<br/>until max of data-ready and older retirement"]
+    D --> E
+    E --> F["All stores use chosen timestamp<br/>INT full-sample direct misses 264 → 261"]

@@ -21,161 +21,335 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 // Author: Eric Rotenberg (ericro@ncsu.edu)
 
-
-#include <math.h>
-#include <assert.h>
-#include <inttypes.h>
-#include <stdio.h>
-#include "parameters.h"
 #include "cache.h"
+#include "parameters.h"
 
+#include <algorithm>
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <queue>
+#include <stdexcept>
+#include <tuple>
 
-cache_t::cache_t(uint64_t size, uint64_t assoc, uint64_t blocksize, uint64_t latency, cache_t *next_level) {
-   uint64_t num_sets;
-
-   assert(IsPow2(blocksize));
-   this->num_offset_bits = log2(blocksize);
-
-   num_sets = size/(assoc*blocksize);
-   assert(IsPow2(num_sets));
-   this->num_index_bits = log2(num_sets);
-   this->index_mask = (num_sets - 1);
-
-   this->assoc = assoc;
-
-   C = new block_t *[num_sets];
-   for (uint64_t i = 0; i < num_sets; i++) {
-      C[i] = new block_t[assoc];
-      for (uint64_t j = 0; j < assoc; j++) {
-         C[i][j].valid = false;
-     C[i][j].lru = j;
-         C[i][j].pf = false;
-         C[i][j].pf_pc = 0;
-      }
-   }
-
-   this->latency = latency;
-   this->next_level = next_level;
-
-   accesses = 0;
-   misses = 0;
+namespace {
+uint64_t after(uint64_t cycle, uint64_t delay) {
+    if (delay >= UINT64_MAX - cycle)
+        throw std::overflow_error("cache event exceeds modeled cycle range");
+    return cycle + delay;
 }
 
-cache_t::~cache_t() {
+bool is_prefetch(CacheAccess kind) {
+    return kind == CacheAccess::Stride || kind == CacheAccess::BFetch;
 }
 
-bool cache_t::is_hit(uint64_t cycle, uint64_t addr) const {
-   uint64_t tag = TAG(addr);
-   uint64_t index = INDEX(addr);
-
-   for (uint64_t way = 0; way < assoc; way++) {
-      if (C[index][way].valid && (C[index][way].tag == tag)) {
-         auto avail = ((C[index][way].timestamp > (cycle + latency)) ? C[index][way].timestamp : (cycle + latency));
-         return (cycle + latency >= avail);
-      }
-   }
-
-   return false;
+bool power_of_two(uint64_t n) { return n && (n & (n - 1)) == 0; }
 }
 
-uint64_t cache_t::access(uint64_t cycle, bool read, uint64_t addr, bool pf, uint64_t pf_pc) {
-   uint64_t avail;      // return value: cycle that requested block is available
-   uint64_t tag = TAG(addr);
-   uint64_t index = INDEX(addr);
-   bool hit = false;
-   uint64_t way;        // if hit, this is the corresponding way
-   uint64_t max_lru_ctr = 0;    // for finding lru block
-   uint64_t victim_way;     // if miss, this is the lru/victim way
-
-   accesses+=!pf;
-   pf_accesses += pf;
-
-   for (way = 0; way < assoc; way++)
-   {
-      if (C[index][way].valid && (C[index][way].tag == tag))
-      {
-         hit = true;
-         break;
-      }
-      else if (C[index][way].lru >= max_lru_ctr)
-      {
-         max_lru_ctr = C[index][way].lru;
-         victim_way = way;
-      }
-   }
-
-   if (hit) {   // hit
-      // determine when the requested block will be available
-      avail = ((C[index][way].timestamp > (cycle + latency)) ? C[index][way].timestamp : (cycle + latency));
-
-      if (track_pf) {
-         if (pf) {
-            pf_redundant++;
-         }
-         else if (C[index][way].pf) {   // first demand use of a prefetched block
-            pf_useful++;
-            pf_late += (C[index][way].timestamp > (cycle + latency));
-            if (C[index][way].pf_pc) pf_feedback.emplace_back(C[index][way].pf_pc, true);
-            C[index][way].pf = false;
-         }
-      }
-
-      update_lru(index, way);   // make "way" the MRU way
-   }
-   else {   // miss
-      misses+= !pf;
-      pf_misses += pf;
-
-      assert(max_lru_ctr == (assoc - 1));
-      assert(victim_way < assoc);
-      
-      // TO DO: model writebacks (evictions of dirty blocks)
-
-      // determine when the requested block will be available
-      avail = (next_level ? next_level->access((cycle + latency), read, addr, pf)
-                          : ((mem_bw ? mem_bw->reserve(cycle + latency) : (cycle + latency)) + MAIN_MEMORY_LATENCY));
-
-      if (track_pf && C[index][victim_way].valid && C[index][victim_way].pf) {   // evicting an untouched prefetch
-         pf_useless++;
-         if (C[index][victim_way].pf_pc) pf_feedback.emplace_back(C[index][victim_way].pf_pc, false);
-      }
-
-      // replace the victim block with the requested block
-      C[index][victim_way].valid = true;
-      C[index][victim_way].tag = tag;
-      C[index][victim_way].timestamp = avail;
-      C[index][victim_way].pf = pf;
-      C[index][victim_way].pf_pc = pf ? pf_pc : 0;
-      if (!(pf && pf_fill_lru))       // the victim was the LRU way, so skipping this leaves the block there
-         update_lru(index, victim_way);  // make "victim_way" the MRU way
-   }
-
-   if (!pf) demand_lat_sum += avail - cycle;
-   return(avail);
+mem_bandwidth_t::mem_bandwidth_t(uint64_t cycles_per_block) : period(cycles_per_block) {
+    if (!period) throw std::invalid_argument("zero memory bandwidth period");
 }
 
-void cache_t::update_lru(uint64_t index, uint64_t mru_way) {
-   for (uint64_t way = 0; way < assoc; way++) {
-      if (C[index][way].lru < C[index][mru_way].lru) {
-         C[index][way].lru++;
-         assert(C[index][way].lru < assoc);
-      }
-   }
-   C[index][mru_way].lru = 0;
+uint64_t mem_bandwidth_t::reserve(uint64_t cycle) {
+    const auto slot = std::max(cycle / period, next_slot);
+    if (slot == UINT64_MAX || slot > UINT64_MAX / period)
+        throw std::overflow_error("memory transfer exceeds modeled cycle range");
+    const auto start = std::max(cycle, slot * period);
+    next_slot = slot + 1;
+    ++requests;
+    queued_cycles += start - cycle;
+    return start;
 }
 
-void cache_t::stats() {
-   printf("\taccesses   = %lu\n", accesses);
-   printf("\tmisses     = %lu\n", misses);
-   printf("\tmiss ratio = %.2f%%\n", 100.0*((double)misses/(double)accesses));
-   printf("\tpf accesses   = %lu\n", pf_accesses);
-   printf("\tpf misses     = %lu\n", pf_misses);
-   printf("\tpf miss ratio = %.2f%%\n", 100.0*((double)pf_misses/(double)pf_accesses));
-   printf("\tavg demand latency = %.2f\n", accesses ? (double)demand_lat_sum/(double)accesses : 0.0);
-   if (track_pf) {
-      printf("\tpf useful     = %lu\n", pf_useful);
-      printf("\tpf late       = %lu\n", pf_late);
-      printf("\tpf useless    = %lu\n", pf_useless);
-      printf("\tpf redundant  = %lu\n", pf_redundant);
-   }
+struct cache_t::Timeline {
+    using Key = std::tuple<uint64_t, unsigned, unsigned, uint64_t>;
+    struct Event {
+        Key key;
+        std::function<void()> action;
+        bool operator<(const Event &other) const { return key > other.key; }
+    };
+    std::priority_queue<Event> work;
+    uint64_t now = 0, seq = 0;
+
+    void add(uint64_t cycle, unsigned level, unsigned priority, std::function<void()> action) {
+        if (cycle < now) throw std::logic_error("cache event submitted in the past");
+        work.push({{cycle, level, priority, seq++}, std::move(action)});
+    }
+    void advance(uint64_t through) {
+        if (through < now) throw std::logic_error("cache timeline reversed");
+        while (!work.empty() && std::get<0>(work.top().key) <= through) {
+            now = std::get<0>(work.top().key);
+            // Remove before calling: a completion can add more work on this clock.
+            auto action = work.top().action;
+            work.pop();
+            action();
+        }
+        now = through;
+    }
+};
+
+cache_t::cache_t(uint64_t size, uint64_t ways, uint64_t bytes, uint64_t search, cache_t *next)
+    : events(next ? next->events : std::make_shared<Timeline>()), next_level(next),
+      level(next ? next->level + 1 : 1), blocksize(bytes), assoc(ways), latency(search) {
+    if (!power_of_two(bytes) || !ways || size % bytes || size / bytes % ways ||
+        !power_of_two(size / bytes / ways) || (next && next->blocksize < bytes))
+        throw std::invalid_argument("invalid cache geometry");
+    log_events = std::getenv("SIM_CACHE_LOG") != nullptr;
+    set_count = size / bytes / ways;
+    lines.resize(size / bytes);
+    for (size_t i = 0; i < lines.size(); ++i) lines[i].rank = i % assoc;
+}
+
+void cache_t::trace(const char *event, uint64_t cycle, const Request &incoming,
+                    const Request &owner, uint64_t service_cycle) const {
+    if (!log_events) return;
+    static const char *names[] = {"IF", "LOAD", "SQ", "STORE", "STRIDE", "BF"};
+    fprintf(stderr, "C %s %lu %u %lu %s %lu %lu %lu %d %s %lu %lu %d %lu\n",
+            event, cycle, level, blocksize, names[static_cast<unsigned>(incoming.kind)], incoming.cycle,
+            incoming.address, incoming.pc, incoming.probe, names[static_cast<unsigned>(owner.kind)],
+            owner.cycle, owner.pc, owner.probe, service_cycle);
+}
+
+size_t cache_t::set_begin(uint64_t block) const { return (block & (set_count - 1)) * assoc; }
+
+void cache_t::set_rank(size_t begin, size_t way, size_t rank) {
+    const size_t old = lines[way].rank;
+    for (size_t i = begin; i < begin + assoc; ++i) {
+        auto &r = lines[i].rank;
+        if (r >= rank && r < old) ++r;
+        else if (r > old && r <= rank) --r;
+    }
+    lines[way].rank = rank;
+}
+
+bool cache_t::is_resident(uint64_t address) const {
+    const auto block = address / blocksize;
+    const auto begin = set_begin(block);
+    for (size_t i = begin; i < begin + assoc; ++i)
+        if (lines[i].valid && lines[i].block == block) return true;
+    return false;
+}
+
+void cache_t::request(uint64_t cycle, uint64_t address, CacheAccess kind, uint64_t pc,
+                      bool probe, Ready ready, Lookup lookup) {
+    if (cycle < events->now) throw std::logic_error("cache request submitted in the past");
+    if (probe && kind != CacheAccess::BFetch) throw std::invalid_argument("probe requires B-Fetch source");
+    const auto decision = after(cycle, latency);
+    const unsigned priority = kind == CacheAccess::BFetch ? 2 : kind == CacheAccess::Stride ? 1 : 0;
+    Request req{cycle, address, kind, pc, probe};
+    trace("SUBMIT", cycle, req, req);
+    ++count.pending_lookups;
+    count.probe_pending_lookups += probe;
+    events->add(decision, level, priority,
+        [this, decision, req,
+         ready = std::move(ready), lookup = std::move(lookup)]() mutable {
+            tag_lookup(decision, req, std::move(ready), std::move(lookup));
+        });
+}
+
+void cache_t::record_feedback(const Owner &owner, bool useful, uint64_t cycle, CacheAccess touch) {
+    if (owner.first.kind == CacheAccess::BFetch)
+        feedback.push_back({owner.first.pc, useful, owner.first.probe, cycle,
+                            owner.first.cycle, owner.first.address, touch});
+}
+
+void cache_t::observe(Owner &owner, const Request &req, uint64_t cycle, bool resident) {
+    if (!track_pf) return;
+    if (is_prefetch(req.kind)) {
+        ++count.pf_redundant;
+        count.probe_redundant += req.probe;
+        return;
+    }
+    if (!is_prefetch(owner.first.kind)) return;
+    if (!owner.touched) {
+        owner.touched = true;
+        ++count.pf_useful;
+        count.pf_late += !resident;
+        const bool probe = owner.first.probe;
+        if (req.kind == CacheAccess::Store) {
+            ++count.first_store;
+            count.probe_first_store += probe;
+        } else if (req.kind == CacheAccess::ForwardedLoad) {
+            ++count.first_forwarded;
+            count.probe_first_forwarded += probe;
+        } else if (req.kind == CacheAccess::Load) {
+            ++count.first_load;
+            count.probe_first_load += probe;
+        }
+        trace("TOUCH", cycle, req, owner.first);
+        record_feedback(owner, true, cycle, req.kind);
+    }
+    if (req.kind == CacheAccess::Load && !owner.data_claimed) {
+        owner.data_claimed = true;
+        // A pending claimant is counted by fill() only when it receives its bytes.
+        if (resident) {
+            ++count.data_timely;
+            count.probe_data_timely += owner.first.probe;
+        }
+    }
+}
+
+void cache_t::tag_lookup(uint64_t cycle, Request req, Ready ready, Lookup lookup) {
+    --count.pending_lookups;
+    count.probe_pending_lookups -= req.probe;
+    const bool pf = is_prefetch(req.kind);
+    count.accesses += !pf;
+    count.pf_accesses += pf;
+    const auto block = req.address / blocksize;
+    const auto begin = set_begin(block);
+    for (size_t way = begin; way < begin + assoc; ++way) {
+        auto &line = lines[way];
+        if (!line.valid || line.block != block) continue;
+        trace("HIT", cycle, req, line.owner.first);
+        observe(line.owner, req, cycle, true);
+        set_rank(begin, way, 0);
+        if (!pf) {
+            ++count.demand_completed;
+            count.demand_lat_sum += cycle - req.cycle;
+        }
+        if (lookup) lookup(true);
+        if (ready) ready(cycle);
+        return;
+    }
+
+    auto [it, first] = pending.try_emplace(block);
+    auto &miss = it->second;
+    if (first) {
+        miss.owner.first = req;
+        trace("ALLOC", cycle, req, req);
+        count.misses += !pf;
+        count.pf_misses += pf;
+    } else {
+        count.merges += !pf;
+        count.pf_merges += pf;
+        trace("MERGE", cycle, req, miss.owner.first);
+        miss.merged_demand |= !pf;
+        observe(miss.owner, req, cycle, false);
+    }
+
+    if (!pf) {
+        miss.waiters.push_back([this, sent = req.cycle, ready = std::move(ready)](uint64_t done) {
+            ++count.demand_completed;
+            count.demand_lat_sum += done - sent;
+            if (ready) ready(done);
+        });
+    } else if (ready) {
+        miss.waiters.push_back(std::move(ready));
+    }
+    if (lookup) lookup(false);
+    if (!first) return;
+
+    // Only this level's allocating request descends; merging never steals its owner.
+    auto returned = [this, block](uint64_t done) {
+        events->add(done, 0, 0, [this, done, block] { fill(done, block); });
+    };
+    if (next_level) {
+        next_level->request(cycle, req.address, req.kind, req.pc, req.probe, std::move(returned));
+    } else {
+        const auto start = mem_bw ? mem_bw->reserve(cycle) : cycle;
+        trace("MEM", cycle, req, req, start);
+        ++count.memory_requests;
+        count.memory_read_bytes += blocksize;
+        count.memory_wait_cycles += start - cycle;
+        count.probe_mem_requests += req.probe;
+        if (req.probe) count.probe_mem_wait += start - cycle;
+        returned(after(start, MAIN_MEMORY_LATENCY));
+    }
+}
+
+void cache_t::fill(uint64_t cycle, uint64_t block) {
+    auto node = pending.extract(block);
+    assert(!node.empty());
+    auto &miss = node.mapped();
+    const auto begin = set_begin(block);
+    size_t victim = begin;
+    for (size_t way = begin; way < begin + assoc; ++way) {
+        if (!lines[way].valid) { victim = way; break; }
+        if (lines[way].rank > lines[victim].rank) victim = way;
+    }
+    auto &line = lines[victim];
+    if (line.valid) trace("EVICT", cycle, miss.owner.first, line.owner.first);
+    trace("FILL", cycle, miss.owner.first, miss.owner.first);
+    if (track_pf && line.valid && is_prefetch(line.owner.first.kind) && !line.owner.touched) {
+        trace("UNUSED", cycle, miss.owner.first, line.owner.first);
+        ++count.pf_useless;
+        record_feedback(line.owner, false, cycle, miss.owner.first.kind);
+    }
+    line.valid = true;
+    line.block = block;
+    line.owner = miss.owner;
+    const bool insert_lru = pf_fill_lru && is_prefetch(line.owner.first.kind) && !miss.merged_demand;
+    set_rank(begin, victim, insert_lru ? assoc - 1 : 0);
+    if (miss.owner.data_claimed) {
+        ++count.data_late;
+        count.probe_data_late += miss.owner.first.probe;
+    }
+    for (auto &waiter : miss.waiters) waiter(cycle);
+}
+
+void cache_t::advance(uint64_t through) { events->advance(through); }
+
+uint64_t cache_t::next_event_cycle() const {
+    return events->work.empty() ? UINT64_MAX : std::get<0>(events->work.top().key);
+}
+
+std::vector<PrefetchFeedback> cache_t::take_pf_feedback() {
+    std::vector<PrefetchFeedback> result;
+    result.swap(feedback);
+    return result;
+}
+
+uint64_t cache_t::untouched_probes(bool resident) const {
+    uint64_t n = 0;
+    if (resident) {
+        for (const auto &line : lines)
+            n += line.valid && line.owner.first.probe && !line.owner.touched;
+    } else {
+        for (const auto &entry : pending)
+            n += entry.second.owner.first.probe && !entry.second.owner.touched;
+    }
+    return n;
+}
+
+uint64_t cache_t::buffered_probe_feedback() const {
+    return std::count_if(feedback.begin(), feedback.end(),
+                         [](const PrefetchFeedback &f) { return f.probe; });
+}
+
+void cache_t::stats() const {
+    const auto ratio = [](uint64_t n, uint64_t d) { return d ? double(n) / d : 0.0; };
+    printf("\taccesses   = %lu\n", count.accesses);
+    printf("\tmisses     = %lu\n", count.misses);
+    printf("\tmiss ratio = %.2f%%\n", 100 * ratio(count.misses, count.accesses));
+    printf("\tpf accesses   = %lu\n", count.pf_accesses);
+    printf("\tpf misses     = %lu\n", count.pf_misses);
+    printf("\tpf miss ratio = %.2f%%\n", 100 * ratio(count.pf_misses, count.pf_accesses));
+    printf("\tavg demand latency = %.2f\n", ratio(count.demand_lat_sum, count.demand_completed));
+    printf("\tdemand responses = %lu\n", count.demand_completed);
+    printf("\tdemand pending merges = %lu\n\tpf pending merges = %lu\n", count.merges, count.pf_merges);
+    printf("\tpending fills = %zu\n\tpending lookups = %lu\n", pending.size(), count.pending_lookups);
+    if (track_pf) {
+        printf("\tpf useful     = %lu\n", count.pf_useful);
+        printf("\tpf late       = %lu\n", count.pf_late);
+        printf("\tpf useless    = %lu\n", count.pf_useless);
+        printf("\tpf redundant  = %lu\n", count.pf_redundant);
+        printf("\tpf first touch load / forwarded / store = %lu / %lu / %lu\n",
+               count.first_load, count.first_forwarded, count.first_store);
+        printf("\tpf first cache-data response timely / late = %lu / %lu\n", count.data_timely, count.data_late);
+        printf("Retry L1 redundant :%lu\n", count.probe_redundant);
+        printf("Retry L1 first load touch :%lu\n", count.probe_first_load);
+        printf("Retry L1 first forwarded touch :%lu\n", count.probe_first_forwarded);
+        printf("Retry L1 first store touch :%lu\n", count.probe_first_store);
+        printf("Retry L1 first timely data response :%lu\n", count.probe_data_timely);
+        printf("Retry L1 first late data response :%lu\n", count.probe_data_late);
+        printf("Retry L1 unresolved resident :%lu\n", untouched_probes(true));
+        printf("Retry L1 unresolved pending :%lu\n", untouched_probes(false));
+        printf("Retry L1 unresolved lookup :%lu\n", count.probe_pending_lookups);
+        printf("Retry L1 undelivered feedback :%lu\n", buffered_probe_feedback());
+        printf("\tundelivered B-Fetch feedback = %zu\n", feedback.size());
+    }
+    if (!next_level) {
+        printf("Retry memory requests :%lu\n", count.probe_mem_requests);
+        printf("Retry memory wait cycles :%lu\n", count.probe_mem_wait);
+    }
 }

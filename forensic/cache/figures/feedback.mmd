@@ -1,0 +1,9 @@
+flowchart TD
+    S["step · load PC 0x1020<br/>uop 70, fetch 211"] --> L["L1.access · modeled access 222<br/>prefetched line ready 211, tag match"]
+    L --> F["cache.cc · pf_feedback.push_back<br/>PC 0x1020, useful=true, probe=true"]
+    F --> D["step · take_pf_feedback<br/>drain inside uop 70 at fetch 211"]
+    D --> X["filter_feedback · three counter writes<br/>0,0,0 → 1,1,1"]
+    X --> B["uop 71 · branch PC 0x1024<br/>decode 214, found 214, lookup 215"]
+    B --> G{"candidate at 216<br/>sum ≥ 3?"}
+    G -->|"host already applied use at 222"| Q["Ordinary enqueue · empty queue<br/>LD/ST lane granted 216, L1 miss, ready 268"]
+    G -. "gate replay in access time" .-> R["Banks 0,0,0 at 216<br/>N=1 permits a retry attempt<br/>under the same candidate stream"]

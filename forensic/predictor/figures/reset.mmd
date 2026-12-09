@@ -1,0 +1,7 @@
+flowchart TD
+ A["Frozen v5 · setup+0x10<br/>operator new asks for 25000 bytes"] --> P["Predictor construction<br/>unwritten bytes survive"]
+ P --> F["Fetch predict_using_given_hist<br/>bounds check and indexed SC read"]
+ P --> L["Lookahead begin copies history<br/>predict_using_given_hist on private copy"]
+ F --> C["Perfect core suppresses branch penalty<br/>off: 1081 or 1105 fetch misses"]
+ L --> T["FP · probe 64 · W20<br/>22489 or 20509 issues"]
+ T --> N["158056 or 158137 cycles<br/>pre-construction fill 0 or 1"]

@@ -8,7 +8,8 @@
 #include <math.h>
 #include <stdio.h>
 #include <unordered_map>
-#include <vector>
+#include <algorithm>
+#include <map>
 #include <array>
 #include <iostream>
 
@@ -139,11 +140,9 @@ int8_t WI[(1 << LOGSIZEUPS)];
 int8_t WIM[(1 << LOGSIZEUPS)];
 int8_t WB[(1 << LOGSIZEUPS)];
 #define EWIDTH 6
-int LSUM;
 
 // The two counters used to choose between TAGE and SC on Low Conf SC
 int8_t FirstH, SecondH;
-bool MedConf;           // is the TAGE prediction medium confidence
 
 
 #define CONFWIDTH 7     //for the counters in the choser
@@ -229,13 +228,11 @@ bool NOSKIP[NHIST + 1];     // to manage the associativity for different history
 
 //the counter(s) to chose between longest match and alternate prediction on TAGE when weak counters
 #define LOGSIZEUSEALT 4
-bool AltConf;           // Confidence on the alternate prediction
 #define ALTWIDTH 5
 #define SIZEUSEALT  (1<<(LOGSIZEUSEALT))
 #define INDUSEALT (((((HitBank-1)/8)<<1)+AltConf) % (SIZEUSEALT-1))
 int8_t use_alt_on_na[SIZEUSEALT];
 //very marginal benefit
-int8_t BIM;
 
 int TICK;           // for the reset of the u counter
 //uint8_t ghist[HISTBUFFERLENGTH];
@@ -268,14 +265,15 @@ class lentry            //loop predictor entry
 };
 
 //For the TAGE predictor
-bentry *btable;         //bimodal TAGE table
+bentry btable[1 << LOGB];         //bimodal TAGE table
+gentry low_banks[NBANKLOW * (1 << LOGG)];
+gentry high_banks[NBANKHIGH * (1 << LOGG)];
 gentry *gtable[NHIST + 1];  // tagged TAGE tables
 //lentry *ltable;
 int m[NHIST + 1];
 int TB[NHIST + 1];
 int logg[NHIST + 1];
 
-uint64_t Seed;           // for the pseudo-random number generator
 
 
 class folded_history
@@ -286,9 +284,7 @@ class folded_history
         int OLENGTH;
         int OUTPOINT;
 
-        folded_history ()
-        {
-        }
+        folded_history () = default;
 
         void init (int original_length, int compressed_length)
         {
@@ -299,7 +295,7 @@ class folded_history
 
         }
 
-        void update (std::array<uint8_t, HISTBUFFERLENGTH>&h, int PT)
+        void update (std::array<uint8_t, HISTBUFFERLENGTH>&h, uint64_t PT)
         {
             comp = (comp << 1) ^ h[PT & (HISTBUFFERLENGTH - 1)];
             comp ^= h[(PT + OLENGTH) & (HISTBUFFERLENGTH - 1)] << OUTPOINT;
@@ -317,7 +313,8 @@ struct cbp_hist_t
       uint64_t GHIST;
       std::array<uint8_t, HISTBUFFERLENGTH> ghist;
       uint64_t phist;      //path history
-      int ptghist;
+      uint64_t ptghist;
+      uint64_t seed;
       tage_index_t ch_i;
       std::array<tage_tag_t, 2> ch_t;
 
@@ -328,16 +325,9 @@ struct cbp_hist_t
       std::array<uint64_t, 256> IMHIST;
       uint64_t IMLIcount;      // use to monitor the iteration number
 #ifdef LOOPPREDICTOR
-      std::vector<lentry> ltable;
-      int8_t WITHLOOP;
+      std::array<lentry, 1 << LOGL> ltable;
+      int8_t WITHLOOP = -1;
 #endif
-      cbp_hist_t()
-      {
-#ifdef LOOPPREDICTOR
-          ltable.resize(1 << (LOGL));
-          WITHLOOP = -1;
-#endif
-      }
 };
 
 
@@ -454,9 +444,14 @@ int predictorsize ()
 // There are a couple of other hooks that aren't used in the current implementation, but are available to exploit:
 // * notify_instr_decode 
 // * notify_instr_commit
-class CBP2016_TAGE_SC_L
+struct TagePrediction
 {
     public:
+        int LSUM;
+        bool MedConf;
+        bool AltConf;
+        int8_t BIM;
+
         //state set by predict
         int GI[NHIST + 1];      // indexes to the different tables are computed only once  
         uint GTAG[NHIST + 1];   // tags for the different tables are computed only once  
@@ -484,313 +479,6 @@ class CBP2016_TAGE_SC_L
 
         bool LowConf;
         bool HighConf;
-
-        // checkpointed in history
-        //int8_t WITHLOOP;    // counter to monitor whether or not loop prediction is beneficial
-
-        cbp_hist_t active_hist; // running history always updated accurately
-        // checkpointed history. Can be accesed using the inst-id(seq_no/piece)
-        std::unordered_map<uint64_t/*key*/, cbp_hist_t/*val*/> pred_time_histories;
-
-        CBP2016_TAGE_SC_L (void)
-        {
-            init_histories (active_hist);
-#ifdef PRINTSIZE
-            predictorsize ();
-#endif
-        }
-
-        void setup()
-        {
-        }
-
-        void terminate()
-        {
-        }
-
-        uint64_t get_unique_inst_id(uint64_t seq_no, uint8_t piece) const
-        {
-            assert(piece < 16);
-            return (seq_no << 4) | (piece & 0x000F);
-        }
-
-        void init_histories (cbp_hist_t& current_hist)
-        {
-            m[1] = MINHIST;
-            m[NHIST / 2] = MAXHIST;
-            for (int i = 2; i <= NHIST / 2; i++)
-            {
-                m[i] =
-                    (int) (((double) MINHIST *
-                                pow ((double) (MAXHIST) / (double) MINHIST,
-                                    (double) (i - 1) / (double) (((NHIST / 2) - 1)))) +
-                            0.5);
-                //      fprintf(stderr, "(%d %d)", m[i],i);
-
-            }
-            for (int i = 1; i <= NHIST; i++)
-            {
-                NOSKIP[i] = ((i - 1) & 1)
-                    || ((i >= BORNINFASSOC) & (i < BORNSUPASSOC));
-
-            }
-
-            NOSKIP[4] = 0;
-            NOSKIP[NHIST - 2] = 0;
-            NOSKIP[8] = 0;
-            NOSKIP[NHIST - 6] = 0;
-            // just eliminate some extra tables (very very marginal)
-
-            for (int i = NHIST; i > 1; i--)
-            {
-                m[i] = m[(i + 1) / 2];
-
-
-            }
-            for (int i = 1; i <= NHIST; i++)
-            {
-                TB[i] = TBITS + 4 * (i >= BORN);
-                logg[i] = LOGG;
-
-            }
-
-
-//#ifdef LOOPPREDICTOR
-//            ltable = new lentry[1 << (LOGL)];
-//#endif
-
-            gtable[1] = new gentry[NBANKLOW * (1 << LOGG)];
-            SizeTable[1] = NBANKLOW * (1 << LOGG);
-
-            gtable[BORN] = new gentry[NBANKHIGH * (1 << LOGG)];
-            SizeTable[BORN] = NBANKHIGH * (1 << LOGG);
-
-            for (int i = BORN + 1; i <= NHIST; i++)
-                gtable[i] = gtable[BORN];
-            for (int i = 2; i <= BORN - 1; i++)
-                gtable[i] = gtable[1];
-            btable = new bentry[1 << LOGB];
-
-            for (int i = 1; i <= NHIST; i++)
-            {
-                current_hist.ch_i[i].init (m[i], (logg[i]));
-                current_hist.ch_t[0][i].init (current_hist.ch_i[i].OLENGTH, TB[i]);
-                current_hist.ch_t[1][i].init (current_hist.ch_i[i].OLENGTH, TB[i] - 1);
-
-            }
-
-// LOOPPREDICTOR state
-            LVALID = false;
-            //WITHLOOP = -1;
-            Seed = 0;
-
-            TICK = 0;
-            current_hist.phist = 0;
-            Seed = 0;
-
-            for (int i = 0; i < HISTBUFFERLENGTH; i++)
-                current_hist.ghist[i] = 0;
-            current_hist.ptghist = 0;
-            updatethreshold=35<<3;
-
-            for (int i = 0; i < (1 << LOGSIZEUP); i++)
-                Pupdatethreshold[i] = 0;
-            for (int i = 0; i < GNB; i++)
-                GGEHL[i] = &GGEHLA[i][0];
-            for (int i = 0; i < LNB; i++)
-                LGEHL[i] = &LGEHLA[i][0];
-
-            for (int i = 0; i < GNB; i++)
-                for (int j = 0; j < ((1 << LOGGNB) - 1); j++)
-                {
-                    if (!(j & 1))
-                    {
-                        GGEHL[i][j] = -1;
-
-                    }
-                }
-            for (int i = 0; i < LNB; i++)
-                for (int j = 0; j < ((1 << LOGLNB) - 1); j++)
-                {
-                    if (!(j & 1))
-                    {
-                        LGEHL[i][j] = -1;
-
-                    }
-                }
-
-            for (int i = 0; i < SNB; i++)
-                SGEHL[i] = &SGEHLA[i][0];
-            for (int i = 0; i < TNB; i++)
-                TGEHL[i] = &TGEHLA[i][0];
-            for (int i = 0; i < PNB; i++)
-                PGEHL[i] = &PGEHLA[i][0];
-#ifdef IMLI
-#ifdef IMLIOH
-            for (int i = 0; i < FNB; i++)
-                FGEHL[i] = &FGEHLA[i][0];
-
-            for (int i = 0; i < FNB; i++)
-                for (int j = 0; j < ((1 << LOGFNB) - 1); j++)
-                {
-                    if (!(j & 1))
-                    {
-                        FGEHL[i][j] = -1;
-
-                    }
-                }
-#endif
-            for (int i = 0; i < INB; i++)
-                IGEHL[i] = &IGEHLA[i][0];
-            for (int i = 0; i < INB; i++)
-                for (int j = 0; j < ((1 << LOGINB) - 1); j++)
-                {
-                    if (!(j & 1))
-                    {
-                        IGEHL[i][j] = -1;
-
-                    }
-                }
-            for (int i = 0; i < IMNB; i++)
-                IMGEHL[i] = &IMGEHLA[i][0];
-            for (int i = 0; i < IMNB; i++)
-                for (int j = 0; j < ((1 << LOGIMNB) - 1); j++)
-                {
-                    if (!(j & 1))
-                    {
-                        IMGEHL[i][j] = -1;
-
-                    }
-                }
-
-#endif
-            for (int i = 0; i < SNB; i++)
-                for (int j = 0; j < ((1 << LOGSNB) - 1); j++)
-                {
-                    if (!(j & 1))
-                    {
-                        SGEHL[i][j] = -1;
-
-                    }
-                }
-            for (int i = 0; i < TNB; i++)
-                for (int j = 0; j < ((1 << LOGTNB) - 1); j++)
-                {
-                    if (!(j & 1))
-                    {
-                        TGEHL[i][j] = -1;
-
-                    }
-                }
-            for (int i = 0; i < PNB; i++)
-                for (int j = 0; j < ((1 << LOGPNB) - 1); j++)
-                {
-                    if (!(j & 1))
-                    {
-                        PGEHL[i][j] = -1;
-
-                    }
-                }
-
-
-            for (int i = 0; i < (1 << LOGB); i++)
-            {
-                btable[i].pred = 0;
-                btable[i].hyst = 1;
-            }
-
-
-
-
-            for (int j = 0; j < (1 << LOGBIAS); j++)
-            {
-                switch (j & 3)
-                {
-                    case 0:
-                        BiasSK[j] = -8;
-                        break;
-                    case 1:
-                        BiasSK[j] = 7;
-                        break;
-                    case 2:
-                        BiasSK[j] = -32;
-
-                        break;
-                    case 3:
-                        BiasSK[j] = 31;
-                        break;
-                }
-            }
-            for (int j = 0; j < (1 << LOGBIAS); j++)
-            {
-                switch (j & 3)
-                {
-                    case 0:
-                        Bias[j] = -32;
-
-                        break;
-                    case 1:
-                        Bias[j] = 31;
-                        break;
-                    case 2:
-                        Bias[j] = -1;
-                        break;
-                    case 3:
-                        Bias[j] = 0;
-                        break;
-                }
-            }
-            for (int j = 0; j < (1 << LOGBIAS); j++)
-            {
-                switch (j & 3)
-                {
-                    case 0:
-                        BiasBank[j] = -32;
-
-                        break;
-                    case 1:
-                        BiasBank[j] = 31;
-                        break;
-                    case 2:
-                        BiasBank[j] = -1;
-                        break;
-                    case 3:
-                        BiasBank[j] = 0;
-                        break;
-                }
-            }
-            for (int i = 0; i < SIZEUSEALT; i++)
-            {
-                use_alt_on_na[i] = 0;
-
-            }
-            for (int i = 0; i < (1 << LOGSIZEUPS); i++)
-            {
-                WG[i] = 7;
-                WL[i] = 7;
-                WS[i] = 7;
-                WT[i] = 7;
-                WP[i] = 7;
-                WI[i] = 7;
-                WB[i] = 4;
-            }
-            TICK = 0;
-            for (int i = 0; i < NLOCAL; i++)
-            {
-                current_hist.L_shist[i] = 0;
-            }
-            for (int i = 0; i < NSECLOCAL; i++)
-            {
-                current_hist.S_slhist[i] = 3;
-
-            }
-            current_hist.GHIST = 0;
-            current_hist.ptghist = 0;
-            current_hist.phist = 0;
-        }// end init_histories
-
-
-
 
         // index function for the bimodal table
         int bindex (UINT64 PC) const
@@ -879,14 +567,14 @@ class CBP2016_TAGE_SC_L
 
         //just a simple pseudo random number generator: use available information
         // to allocate entries  in the loop predictor
-        int MYRANDOM ()
+        static uint32_t random_word(uint64_t& seed, uint64_t phist, uint64_t ptghist)
         {
-            Seed++;
-            Seed ^= active_hist.phist;
-            Seed = (Seed >> 21) + (Seed << 11);
-            Seed ^= (int64_t)active_hist.ptghist;
-            Seed = (Seed >> 10) + (Seed << 22);
-            return (Seed & 0xFFFFFFFF);
+            ++seed;
+            seed ^= phist;
+            seed = (seed >> 21) + (seed << 11);
+            seed ^= ptghist;
+            seed = (seed >> 10) + (seed << 22);
+            return static_cast<uint32_t>(seed);
         };
 
 
@@ -1016,15 +704,7 @@ class CBP2016_TAGE_SC_L
             return (pred_inter + (((HitBank+1)/4)<<4) + (HighConf<<1) + (LowConf <<2) +((AltBank!=0)<<3)+ ((PC^(PC>>2))<<7)) & ((1<<LOGBIAS) -1);
         }
 
-        bool predict (uint64_t seq_no, uint8_t piece, UINT64 PC)
-        {
-            // checkpoint current hist
-            pred_time_histories.emplace(get_unique_inst_id(seq_no, piece), active_hist);
-            const bool pred_taken = predict_using_given_hist(seq_no, piece, PC, active_hist, true/*pred_time_predict*/);
-            return pred_taken;
-        }
-
-        bool predict_using_given_hist (uint64_t seq_no, uint8_t piece, UINT64 PC, const cbp_hist_t& hist_to_use, const bool pred_time_predict)
+        bool predict (UINT64 PC, const cbp_hist_t& hist_to_use)
         {
             // computes the TAGE table addresses and the partial tags
             Tagepred (PC, hist_to_use);
@@ -1118,30 +798,8 @@ class CBP2016_TAGE_SC_L
         }
 
 
-        void history_update (uint64_t seq_no, uint8_t piece, UINT64 PC, int brtype, bool pred_taken, bool taken, UINT64 nextPC)
-        {
-            //HistoryUpdate (PC, brtype, taken, nextPC, active_hist.phist, active_hist.ptghist, active_hist.ch_i, active_hist.ch_t[0], active_hist.ch_t[1]);
-            HistoryUpdate (PC, brtype, pred_taken, taken, nextPC);
-        }
-
-        void TrackOtherInst (UINT64 PC, int brtype, bool pred_taken, bool taken, UINT64 nextPC)
-        {
-            HistoryUpdate (PC, brtype, pred_taken, taken, nextPC);
-        }
-
-        void HistoryUpdate (UINT64 PC, int brtype, bool pred_taken, bool taken, UINT64 nextPC)
-        {
-            HistoryUpdate (PC, brtype, pred_taken, taken, nextPC, active_hist);
-        }
-
-        // Lookahead support for B-Fetch: predict with a private copy of the history and advance
-        // that copy. The tables are only read, and update() recomputes the state it needs from
-        // its own checkpoint, so a lookahead leaves no trace in the predictor.
-        void lookahead_begin (cbp_hist_t& h) const { h = active_hist; }
-        bool lookahead_predict (UINT64 PC, const cbp_hist_t& h) { return predict_using_given_hist (0, 0, PC, h, false/*pred_time_predict*/); }
-        void lookahead_push (UINT64 PC, int brtype, bool taken, UINT64 nextPC, cbp_hist_t& h) { HistoryUpdate (PC, brtype, taken, taken, nextPC, h); }
-
-        void HistoryUpdate (UINT64 PC, int brtype, bool pred_taken, bool taken, UINT64 nextPC, cbp_hist_t& hist)
+        void HistoryUpdate (UINT64 PC, int brtype, bool pred_taken, bool taken, UINT64 nextPC, cbp_hist_t& hist,
+                            bool resolved = false)
         {
 
             auto& X = hist.phist;
@@ -1166,14 +824,7 @@ class CBP2016_TAGE_SC_L
 #endif
 
 #ifdef LOOPPREDICTOR
-                // only for conditional branch
-                if (LVALID)
-                {
-                    if (pred_taken != predloop)
-                        ctrupdate (hist.WITHLOOP, (predloop == pred_taken), 7);
-                }
-
-                loopupdate(PC, pred_taken, false/*alloc*/, hist.ltable);
+                advance_loop(PC, pred_taken, resolved ? taken : pred_taken, hist, hist.seed, hist.phist, hist.ptghist);
 #endif
                 if (nextPC < PC)
 
@@ -1242,39 +893,9 @@ class CBP2016_TAGE_SC_L
         // PREDICTOR UPDATE
 
         //void update (UINT64 PC, int brtype, bool resolveDir, bool predDir, UINT64 nextPC)
-        void update (uint64_t seq_no, uint8_t piece, UINT64 PC, bool resolveDir, bool predDir, UINT64 nextPC)
-        {
-            const auto pred_hist_key = get_unique_inst_id(seq_no, piece);
-            const auto& pred_time_history = pred_time_histories.at(pred_hist_key);
-            const bool pred_taken = predict_using_given_hist(seq_no, piece, PC, pred_time_history, false/*pred_time_predict*/);
-            //if(pred_taken != predDir)
-            //{
-            //    std::cout<<"id:"<<seq_no<<" PC:0x"<<std::hex<<PC<<std::dec<<" resolveDir:"<<resolveDir<<" pred_dir_at_pred:"<<predDir<<" pred_dir_at_update:"<<pred_taken<<std::endl;
-            //    assert(false);
-            //} 
-            // remove checkpointed hist
-            update(PC, resolveDir, pred_taken, nextPC, pred_time_history);
-            pred_time_histories.erase(pred_hist_key);
-        }
-
-        void update (UINT64 PC, bool resolveDir, bool pred_taken, UINT64 nextPC, const cbp_hist_t& hist_to_use)
+        void train (UINT64 PC, bool resolveDir, bool pred_taken, const cbp_hist_t& hist_to_use, cbp_hist_t& active_hist)
         {
 #ifdef SC
-#ifdef LOOPPREDICTOR
-            if(pred_taken != resolveDir)  // incorrect loophhist updates in spec_update
-            {
-                // fix active hist.ltable and active_hist.WITHLOOP
-                active_hist.ltable = hist_to_use.ltable;
-                active_hist.WITHLOOP = hist_to_use.WITHLOOP;
-                if (LVALID)
-                {
-                    if (pred_taken != predloop)
-                        ctrupdate (active_hist.WITHLOOP, (predloop == resolveDir), 7);
-                }
-                loopupdate (PC, resolveDir, (pred_taken != resolveDir), active_hist.ltable);
-            }
-#endif
-
             bool SCPRED = (LSUM >= 0);
             if (pred_inter != SCPRED)
             {
@@ -1409,7 +1030,7 @@ class CBP2016_TAGE_SC_L
             }
 
             if (pred_taken == resolveDir)
-                if ((MYRANDOM () & 31) != 0)
+                if ((random_word(active_hist.seed, active_hist.phist, active_hist.ptghist) & 31) != 0)
                     ALLOC = false;
 
             if (ALLOC)
@@ -1418,11 +1039,11 @@ class CBP2016_TAGE_SC_L
                 int T = NNN;
 
                 int A = 1;
-                if ((MYRANDOM () & 127) < 32)
+                if ((random_word(active_hist.seed, active_hist.phist, active_hist.ptghist) & 127) < 32)
                     A = 2;
                 int Penalty = 0;
                 int NA = 0;
-                int DEP = ((((HitBank - 1 + 2 * A) & 0xffe)) ^ (MYRANDOM () & 1));
+                int DEP = ((((HitBank - 1 + 2 * A) & 0xffe)) ^ (random_word(active_hist.seed, active_hist.phist, active_hist.ptghist) & 1));
                 // just a complex formula to chose between X and X+1, when X is odd: sorry
 
                 for (int I = DEP; I < NHIST; I += 2)
@@ -1671,8 +1292,13 @@ class CBP2016_TAGE_SC_L
 
 
 
-        void loopupdate (UINT64 PC, bool Taken, bool ALLOC, std::vector<lentry>& ltable)
+        void advance_loop(UINT64 PC, bool predicted, bool Taken, cbp_hist_t& hist,
+                          uint64_t& seed, uint64_t phist, uint64_t ptghist)
         {
+            auto& ltable = hist.ltable;
+            const bool ALLOC = predicted != Taken;
+            if (LVALID && predicted != predloop)
+                ctrupdate(hist.WITHLOOP, predloop == Taken, 7);
             if (LHIT >= 0)
             {
                 int index = (LI ^ ((LIB >> LHIT) << 2)) + LHIT;
@@ -1689,7 +1315,7 @@ class CBP2016_TAGE_SC_L
                         return;
 
                     }
-                    else if ((predloop != tage_pred) || ((MYRANDOM () & 7) == 0))
+                    else if ((predloop != tage_pred) || ((random_word(seed, phist, ptghist) & 7) == 0))
                         if (ltable[index].age < CONFLOOP)
                             ltable[index].age++;
                 }
@@ -1741,9 +1367,9 @@ class CBP2016_TAGE_SC_L
             else if (ALLOC)
 
             {
-                UINT64 X = MYRANDOM () & 3;
+                UINT64 X = random_word(seed, phist, ptghist) & 3;
 
-                if ((MYRANDOM () & 3) == 0)
+                if ((random_word(seed, phist, ptghist) & 3) == 0)
                     for (int i = 0; i < 4; i++)
                     {
                         int loop_hit_way_loc = (X + i) & 3;
@@ -1768,6 +1394,354 @@ class CBP2016_TAGE_SC_L
         }
 #endif    // LOOPPREDICTOR
 };
+// One B-Fetch walk. Its scratch and history (including loop state and RNG)
+// are discarded at the next begin. Lookup shares the live trained tables.
+struct TageLookahead
+{
+    cbp_hist_t hist{};
+    TagePrediction scratch{};
+};
+
+// Undo/replay record for the loop predictor alone. A trace-mode misprediction
+// can resolve after younger correct-path branches have fetched or resolved.
+struct LoopEvent
+{
+    std::array<lentry, 1 << LOGL> before;
+    int8_t chooser_before;
+    uint64_t pc;
+    bool tage_prediction;
+    bool predicted;
+    bool direction;
+    bool resolved;
+    uint64_t seed;
+    uint64_t phist;
+    uint64_t ptghist;
+};
+
+class CBP2016_TAGE_SC_L
+{
+    public:
+        TagePrediction scratch{};
+        std::map<uint64_t, LoopEvent> loop_events;
+
+        template <size_t Banks, size_t Entries>
+        static void reset_gehl(int8_t* (&rows)[Banks], int8_t (&storage)[Banks][Entries])
+        {
+            for (size_t i = 0; i < Banks; ++i)
+            {
+                rows[i] = storage[i];
+                for (size_t j = 0; j < Entries; ++j)
+                    rows[i][j] = (j % 2 == 0) ? -1 : 0;
+            }
+        }
+
+        cbp_hist_t active_hist; // running history always updated accurately
+        // checkpointed history. Can be accesed using the inst-id(seq_no/piece)
+        std::unordered_map<uint64_t/*key*/, cbp_hist_t/*val*/> pred_time_histories;
+
+        // Begin the modeled experiment explicitly, after configuration validation.
+        CBP2016_TAGE_SC_L() = default;
+
+        void setup()
+        {
+            scratch = {};
+            active_hist = {};
+            pred_time_histories.clear();
+            loop_events.clear();
+            init_histories(active_hist);
+#ifdef PRINTSIZE
+            predictorsize();
+#endif
+        }
+
+        void terminate()
+        {
+        }
+
+        uint64_t get_unique_inst_id(uint64_t seq_no, uint8_t piece) const
+        {
+            assert(piece < 16);
+            return (seq_no << 4) | (piece & 0x000F);
+        }
+
+        void init_histories (cbp_hist_t& current_hist)
+        {
+            m[1] = MINHIST;
+            m[NHIST / 2] = MAXHIST;
+            for (int i = 2; i <= NHIST / 2; i++)
+            {
+                m[i] =
+                    (int) (((double) MINHIST *
+                                pow ((double) (MAXHIST) / (double) MINHIST,
+                                    (double) (i - 1) / (double) (((NHIST / 2) - 1)))) +
+                            0.5);
+                //      fprintf(stderr, "(%d %d)", m[i],i);
+
+            }
+            for (int i = 1; i <= NHIST; i++)
+            {
+                NOSKIP[i] = ((i - 1) & 1)
+                    || ((i >= BORNINFASSOC) & (i < BORNSUPASSOC));
+
+            }
+
+            NOSKIP[4] = 0;
+            NOSKIP[NHIST - 2] = 0;
+            NOSKIP[8] = 0;
+            NOSKIP[NHIST - 6] = 0;
+            // just eliminate some extra tables (very very marginal)
+
+            for (int i = NHIST; i > 1; i--)
+            {
+                m[i] = m[(i + 1) / 2];
+
+
+            }
+            for (int i = 1; i <= NHIST; i++)
+            {
+                TB[i] = TBITS + 4 * (i >= BORN);
+                logg[i] = LOGG;
+
+            }
+
+
+            std::fill_n(low_banks, std::size(low_banks), gentry{});
+            std::fill_n(high_banks, std::size(high_banks), gentry{});
+            gtable[1] = low_banks;
+            gtable[BORN] = high_banks;
+            SizeTable[1] = std::size(low_banks);
+            SizeTable[BORN] = std::size(high_banks);
+
+            for (int i = BORN + 1; i <= NHIST; i++)
+                gtable[i] = gtable[BORN];
+            for (int i = 2; i <= BORN - 1; i++)
+                gtable[i] = gtable[1];
+
+            for (int i = 1; i <= NHIST; i++)
+            {
+                current_hist.ch_i[i].init (m[i], (logg[i]));
+                current_hist.ch_t[0][i].init (current_hist.ch_i[i].OLENGTH, TB[i]);
+                current_hist.ch_t[1][i].init (current_hist.ch_i[i].OLENGTH, TB[i] - 1);
+
+            }
+
+            FirstH = SecondH = 0;
+            updatethreshold=35<<3;
+
+            for (int i = 0; i < (1 << LOGSIZEUP); i++)
+                Pupdatethreshold[i] = 0;
+            // The cold image has alternating -1 and zero signed counters.
+            reset_gehl(GGEHL, GGEHLA);
+            reset_gehl(LGEHL, LGEHLA);
+            reset_gehl(SGEHL, SGEHLA);
+            reset_gehl(TGEHL, TGEHLA);
+            reset_gehl(PGEHL, PGEHLA);
+#ifdef IMLI
+            reset_gehl(IGEHL, IGEHLA);
+            reset_gehl(IMGEHL, IMGEHLA);
+#endif
+            for (int i = 0; i < (1 << LOGB); i++)
+            {
+                btable[i].pred = 0;
+                btable[i].hyst = 1;
+            }
+
+
+
+
+            for (int j = 0; j < (1 << LOGBIAS); j++)
+            {
+                switch (j & 3)
+                {
+                    case 0:
+                        BiasSK[j] = -8;
+                        break;
+                    case 1:
+                        BiasSK[j] = 7;
+                        break;
+                    case 2:
+                        BiasSK[j] = -32;
+
+                        break;
+                    case 3:
+                        BiasSK[j] = 31;
+                        break;
+                }
+            }
+            for (int j = 0; j < (1 << LOGBIAS); j++)
+            {
+                switch (j & 3)
+                {
+                    case 0:
+                        Bias[j] = -32;
+
+                        break;
+                    case 1:
+                        Bias[j] = 31;
+                        break;
+                    case 2:
+                        Bias[j] = -1;
+                        break;
+                    case 3:
+                        Bias[j] = 0;
+                        break;
+                }
+            }
+            for (int j = 0; j < (1 << LOGBIAS); j++)
+            {
+                switch (j & 3)
+                {
+                    case 0:
+                        BiasBank[j] = -32;
+
+                        break;
+                    case 1:
+                        BiasBank[j] = 31;
+                        break;
+                    case 2:
+                        BiasBank[j] = -1;
+                        break;
+                    case 3:
+                        BiasBank[j] = 0;
+                        break;
+                }
+            }
+            for (int i = 0; i < SIZEUSEALT; i++)
+            {
+                use_alt_on_na[i] = 0;
+
+            }
+            for (int i = 0; i < (1 << LOGSIZEUPS); i++)
+            {
+                WG[i] = 7;
+                WL[i] = 7;
+                WS[i] = 7;
+                WT[i] = 7;
+                WP[i] = 7;
+                WI[i] = 7;
+                WIM[i] = 0;
+                WB[i] = 4;
+            }
+            TICK = 0;
+            for (int i = 0; i < NLOCAL; i++)
+            {
+                current_hist.L_shist[i] = 0;
+            }
+            for (int i = 0; i < NSECLOCAL; i++)
+            {
+                current_hist.S_slhist[i] = 3;
+
+            }
+            current_hist.GHIST = 0;
+            current_hist.ptghist = 0;
+            current_hist.phist = 0;
+        }// end init_histories
+
+
+
+
+        bool predict (uint64_t seq_no, uint8_t piece, UINT64 PC)
+        {
+            // checkpoint current hist
+            pred_time_histories.emplace(get_unique_inst_id(seq_no, piece), active_hist);
+            const bool pred_taken = scratch.predict(PC, active_hist);
+            return pred_taken;
+        }
+
+        void history_update(uint64_t seq_no, uint8_t piece, UINT64 pc, int brtype,
+                            bool predicted, bool taken, UINT64 next_pc)
+        {
+            assert(brtype == 1);
+            const auto id = get_unique_inst_id(seq_no, piece);
+            loop_events.emplace(id, LoopEvent{active_hist.ltable, active_hist.WITHLOOP, pc,
+                                scratch.tage_pred, predicted, predicted, false,
+                                active_hist.seed, active_hist.phist, active_hist.ptghist});
+            scratch.HistoryUpdate(pc, brtype, predicted, taken, next_pc, active_hist);
+        }
+
+        // Delayed publication may follow younger fetches, walks, and training.
+        // Re-select this PC's loop entry in the current resolved lineage.
+        void publish_resolved(UINT64 pc, int brtype, bool predicted, bool taken, UINT64 next_pc)
+        {
+            TagePrediction owner{};
+            if (brtype == 1) owner.predict(pc, active_hist);
+            owner.HistoryUpdate(pc, brtype, predicted, taken, next_pc, active_hist, true);
+        }
+
+        void TrackOtherInst(UINT64 pc, int brtype, bool predicted, bool taken, UINT64 next_pc)
+        {
+            scratch.HistoryUpdate(pc, brtype, predicted, taken, next_pc, active_hist);
+        }
+
+        void lookahead_begin(TageLookahead& walk) const
+        {
+            walk.hist = active_hist;
+            walk.scratch = {};
+        }
+
+        bool lookahead_predict(UINT64 pc, TageLookahead& walk) const
+        {
+            return walk.scratch.predict(pc, walk.hist);
+        }
+
+        void lookahead_push(UINT64 pc, int brtype, bool taken, UINT64 next_pc, TageLookahead& walk) const
+        {
+            walk.scratch.HistoryUpdate(pc, brtype, taken, taken, next_pc, walk.hist);
+        }
+
+        // Apply the corrected transition first, then replay each younger
+        // branch in fetch order. Replaying draws from each event's saved
+        // stream so it never consumes a second architectural random number.
+        void resolve_loop(uint64_t id, bool predicted, bool taken)
+        {
+            auto it = loop_events.find(id);
+            assert(it != loop_events.end() && it->second.predicted == predicted);
+            auto& event = it->second;
+            event.resolved = true;
+            if (event.direction != taken)
+            {
+                event.direction = taken;
+                event.seed = active_hist.seed;
+                event.phist = active_hist.phist;
+                event.ptghist = active_hist.ptghist;
+                active_hist.ltable = event.before;
+                active_hist.WITHLOOP = event.chooser_before;
+                for (; it != loop_events.end(); ++it)
+                {
+                    auto& step = it->second;
+                    step.before = active_hist.ltable;
+                    step.chooser_before = active_hist.WITHLOOP;
+                    TagePrediction loop{};
+                    loop.tage_pred = step.tage_prediction;
+                    loop.predloop = loop.getloop(step.pc, active_hist);
+                    uint64_t stream = step.seed;
+                    loop.advance_loop(step.pc, step.predicted, step.direction, active_hist,
+                                      stream, step.phist, step.ptghist);
+                    if (it->first == id)
+                        active_hist.seed = stream;
+                }
+            }
+            while (!loop_events.empty() && loop_events.begin()->second.resolved)
+                loop_events.erase(loop_events.begin());
+        }
+
+        void update(uint64_t seq_no, uint8_t piece, UINT64 pc, bool resolve_dir, bool pred_dir, UINT64)
+        {
+            const auto id = get_unique_inst_id(seq_no, piece);
+            resolve_loop(id, pred_dir, resolve_dir);
+            train_checkpoint(id, pc, resolve_dir);
+        }
+
+        void train_checkpoint(uint64_t id, UINT64 pc, bool resolve_dir)
+        {
+            const auto& checkpoint = pred_time_histories.at(id);
+            // CBP recomputes training metadata from the fetch history and
+            // currently trained tables. Loop recovery uses the fetch direction.
+            const bool replay_prediction = scratch.predict(pc, checkpoint);
+            scratch.train(pc, resolve_dir, replay_prediction, checkpoint, active_hist);
+            pred_time_histories.erase(id);
+        }
+};
 // =================
 // Predictor End
 // =================
@@ -1775,5 +1749,5 @@ class CBP2016_TAGE_SC_L
 
 #undef UINT64
 
-#endif
 static CBP2016_TAGE_SC_L cbp2016_tage_sc_l;
+#endif

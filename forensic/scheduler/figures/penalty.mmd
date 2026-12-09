@@ -1,0 +1,11 @@
+flowchart TB
+  A["FP load 1351 · PC 0x449d58<br/>Ready at 6177 in both runs"]
+  A --> B["Stock slot counts 8 then 8<br/>Actual counts 6 then 1"]
+  A --> C["Corrected counts match ledger<br/>6 grants at 6177"]
+  B --> D["Issue 6179 · complete 6183"]
+  C --> E["Issue 6177 · complete 6181"]
+  D --> F["Register dependencies and byte forwarding<br/>Store 2326 completes at 6363 / 6361"]
+  E --> F
+  F --> G["Load 2363 forwards the store value<br/>L1 would return at 6199 in both runs"]
+  G --> H["Branch 2406 · PC 0x449d9c<br/>Predict cycle 6203, identical misprediction"]
+  H --> I["Restart 6401 / 6399<br/>Wrong-path charge 198 / 196"]

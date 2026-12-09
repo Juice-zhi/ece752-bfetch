@@ -1,0 +1,41 @@
+diff --git a/lib/resource_schedule.cc b/lib/resource_schedule.cc
+index 1e52bcc..e8f854d 100644
+--- a/lib/resource_schedule.cc
++++ b/lib/resource_schedule.cc
+@@ -59,14 +59,13 @@ void resource_schedule::resize(uint64_t new_depth) {
+    for (i = old_depth; i < depth; i++)
+       sched[i] = 0;
+ 
+-   delete old;
++   delete[] old;
+ }
+ 
+ uint64_t resource_schedule::schedule(uint64_t start_cycle, uint64_t max_delta) 
+ {
+    assert(start_cycle >= base_cycle);
+ 
+-   uint64_t i;
+    uint64_t limit_cycle = max_delta == MAX_CYCLE ? MAX_CYCLE : start_cycle + max_delta;
+    bool found = false;
+ 
+@@ -96,7 +95,6 @@ uint64_t resource_schedule::try_schedule(uint64_t try_cycle)
+    // Calling this assumes all previous events to schedule have been scheduled.
+    assert(try_cycle >= base_cycle);
+ 
+-   uint64_t i;;
+    bool found = false;
+ 
+    while (!found) {
+diff --git a/lib/resource_schedule.h b/lib/resource_schedule.h
+index 7e00236..a41f250 100644
+--- a/lib/resource_schedule.h
++++ b/lib/resource_schedule.h
+@@ -23,7 +23,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
+ 
+ #define SCHED_DEPTH_INCREMENT 256
+-#define MOD_S(x,y)		((x) & ((y)-1))
++#define MOD_S(x,y)      ((x) & ((y)-1))
+ 
+ constexpr uint64_t MAX_CYCLE = ~0lu;
+ 

@@ -1,0 +1,10 @@
+flowchart TD
+  D["uarchsim::step → BFetch::on_branch_decode<br/>FP walk start 87704"] --> B["core.begin copies active_hist<br/>direction tables shared"]
+  B --> L["core.predict → core.push, depth 2<br/>PC 0x449cc8 · found cycle 87704"]
+  L --> H["HistoryUpdate → loopupdate<br/>updates private loop entry"]
+  H --> C["valid hit · pushed direction = loop prediction<br/>predloop = tage_pred → MYRANDOM"]
+  C --> F["Shared Seed changes<br/>from 12883837454750722315<br/>to 17927864496658169238"]
+  F --> T["Later real TAGE update<br/>allocation samples shared Seed"]
+  C --> S["Diagnostic restores previous Seed<br/>private hist still advances"]
+  T --> M["Bundled FP · full run<br/>1167 misses · 21682 issues"]
+  S --> N["With restoration<br/>1172 misses · 21688 issues"]

@@ -1,0 +1,59 @@
+{
+  "mirror": "https://github.com/rileytuttle/valuePrediction",
+  "revision": "88ca12c6df04ce46935f4718384b6ba59135aa8a",
+  "source_sha256": {
+    "cvp.h": "7227165fe4dec3b1a58c4adc2e45d856ea9d416c06e4d36cd16863566534a926",
+    "mypredictor.cc": "48edbaf1c1c40168a93e39cbc4608f82fd55639734557d4eaae56875413e3b37",
+    "mypredictor.h": "1747a229f61bfcdc8d4a8b5a4ded502f1d7142c4ef0d53788d536e2142df6528",
+    "libcvp.a": "4d762b1ea663c4e7e3e6fbf7ef82ec222051f3ba7984c84e12b1ba1733864d11",
+    "README": "2fe7bd314f314c497e365b12b1d5c12f7a846100886053b5a9a5a947a18dac06"
+  },
+  "compiler": "g++ (Debian 14.2.0-19) 14.2.0",
+  "build_commands": {
+    "clean": [
+      "g++",
+      "-O2",
+      "-std=c++11",
+      "-no-pie",
+      "mypredictor.cc",
+      "-L.",
+      "-lcvp",
+      "-o",
+      "clean"
+    ],
+    "observe": [
+      "g++",
+      "-O2",
+      "-std=c++11",
+      "-no-pie",
+      "mypredictor.cc",
+      "observer.cc",
+      "-Wl,--wrap=_ZN7cache_t6accessEmbm",
+      "-L.",
+      "-lcvp",
+      "-o",
+      "observe"
+    ]
+  },
+  "binaries": {
+    "clean": "1aa8c9c318ff0340a096a4402074594dfd449a24221487c685f77b764fc2a421",
+    "observe": "45edee3673b6636d0f94cf201bc6aa79506e1a5ef974b5334bb02844418c49ba"
+  },
+  "results": {
+    "host": {
+      "trace_sha256": "25416dada600d0f1912e8cda8aed861c2337da907885153bebf3bb6aea605644",
+      "raw_cache_calls": "2 131072 226\n227 135168 451\n2 135176 451\n",
+      "stdout": "CONTESTANT OUTPUT--------------------------\nthere were 0 of insn 0s\nthere were 0 of insn 1s\nthere were 0 of insn 2s\nthere were 0 of insn 3s\nthere were 0 of insn 4s\nthere were 0 of insn 5s\nthere were 0 of insn 6s\nthere were 0 of insn 7s\nthere were 0 of insn 8s\nconfidencemetrics 0,0,0,0,0,0,0,0,\n--------------------------\nUARCHSIM CONFIGURATION-----------------------------\nVP_ENABLE = 0\nVP_PERFECT = n/a\nWINDOW_SIZE = 256\nFETCH_WIDTH = 16\nMEMORY HIERARCHY CONFIGURATION---------------------\nPERFECT_CACHE = 0\nWRITE_ALLOCATE = 1\nWithin-pipeline factors:\n\tAGEN latency = 1 cycle\n\tStore Queue (SQ): SQ size = window size, oracle memory disambiguation, store-load forwarding = 1 cycle after store's or load's agen.\n\t* Note: A store searches the L1$ at commit. The store is released\n\t* from the SQ and window, whether it hits or misses. Store misses\n\t* are buffered until the block is allocated and the store is\n\t* performed in the L1$. While buffered, conflicting loads get\n\t* the store's data as they would from the SQ.\nL1$: 32 KB, 4-way set-assoc., 64B block size, 2-cycle search latency\nL2$: 1 MB, 8-way set-assoc., 64B block size, 12-cycle search latency\nL3$: 8 MB, 16-way set-assoc., 128B block size, 60-cycle search latency\nMain Memory: 150-cycle fixed search time\nSTORE QUEUE MEASUREMENTS---------------------------\nNumber of loads: 3\nNumber of loads that miss in SQ: 3 (100.00%)\nMEMORY HIERARCHY MEASUREMENTS----------------------\nL1$:\n\taccesses   = 3\n\tmisses     = 2\n\tmiss ratio = 66.67%\nL2$:\n\taccesses   = 2\n\tmisses     = 2\n\tmiss ratio = 100.00%\nL3$:\n\taccesses   = 2\n\tmisses     = 2\n\tmiss ratio = 100.00%\nILP LIMIT STUDY------------------------------------\ninstructions = 4\ncycles       = 451\nIPC          = 0.01\nCVP STUDY------------------------------------------\nprediction-eligible instructions = 4\ncorrect predictions              = 0 (0.00%)\nincorrect predictions            = 0 (0.00%)\n Read 4 instrs \n"
+    },
+    "reordered": {
+      "trace_sha256": "e2f0d39240794c633ac191a17d5c41c147da2627ab0bcb8e206d5ae96caed046",
+      "raw_cache_calls": "2 131072 226\n2 135176 226\n227 135168 229\n",
+      "stdout": "CONTESTANT OUTPUT--------------------------\nthere were 0 of insn 0s\nthere were 0 of insn 1s\nthere were 0 of insn 2s\nthere were 0 of insn 3s\nthere were 0 of insn 4s\nthere were 0 of insn 5s\nthere were 0 of insn 6s\nthere were 0 of insn 7s\nthere were 0 of insn 8s\nconfidencemetrics 0,0,0,0,0,0,0,0,\n--------------------------\nUARCHSIM CONFIGURATION-----------------------------\nVP_ENABLE = 0\nVP_PERFECT = n/a\nWINDOW_SIZE = 256\nFETCH_WIDTH = 16\nMEMORY HIERARCHY CONFIGURATION---------------------\nPERFECT_CACHE = 0\nWRITE_ALLOCATE = 1\nWithin-pipeline factors:\n\tAGEN latency = 1 cycle\n\tStore Queue (SQ): SQ size = window size, oracle memory disambiguation, store-load forwarding = 1 cycle after store's or load's agen.\n\t* Note: A store searches the L1$ at commit. The store is released\n\t* from the SQ and window, whether it hits or misses. Store misses\n\t* are buffered until the block is allocated and the store is\n\t* performed in the L1$. While buffered, conflicting loads get\n\t* the store's data as they would from the SQ.\nL1$: 32 KB, 4-way set-assoc., 64B block size, 2-cycle search latency\nL2$: 1 MB, 8-way set-assoc., 64B block size, 12-cycle search latency\nL3$: 8 MB, 16-way set-assoc., 128B block size, 60-cycle search latency\nMain Memory: 150-cycle fixed search time\nSTORE QUEUE MEASUREMENTS---------------------------\nNumber of loads: 3\nNumber of loads that miss in SQ: 3 (100.00%)\nMEMORY HIERARCHY MEASUREMENTS----------------------\nL1$:\n\taccesses   = 3\n\tmisses     = 2\n\tmiss ratio = 66.67%\nL2$:\n\taccesses   = 2\n\tmisses     = 2\n\tmiss ratio = 100.00%\nL3$:\n\taccesses   = 2\n\tmisses     = 2\n\tmiss ratio = 100.00%\nILP LIMIT STUDY------------------------------------\ninstructions = 4\ncycles       = 229\nIPC          = 0.02\nCVP STUDY------------------------------------------\nprediction-eligible instructions = 4\ncorrect predictions              = 0 (0.00%)\nincorrect predictions            = 0 (0.00%)\n Read 4 instrs \n"
+    },
+    "store": {
+      "trace_sha256": "dbf5429404d0f5c5bf62fa726257d70f39356062be6a32d73c7ebbfe6b72b850",
+      "raw_cache_calls": "2 131072 226\n2 135168 226\n227 135176 229\n",
+      "stdout": "CONTESTANT OUTPUT--------------------------\nthere were 0 of insn 0s\nthere were 0 of insn 1s\nthere were 0 of insn 2s\nthere were 0 of insn 3s\nthere were 0 of insn 4s\nthere were 0 of insn 5s\nthere were 0 of insn 6s\nthere were 0 of insn 7s\nthere were 0 of insn 8s\nconfidencemetrics 0,0,0,0,0,0,0,0,\n--------------------------\nUARCHSIM CONFIGURATION-----------------------------\nVP_ENABLE = 0\nVP_PERFECT = n/a\nWINDOW_SIZE = 256\nFETCH_WIDTH = 16\nMEMORY HIERARCHY CONFIGURATION---------------------\nPERFECT_CACHE = 0\nWRITE_ALLOCATE = 1\nWithin-pipeline factors:\n\tAGEN latency = 1 cycle\n\tStore Queue (SQ): SQ size = window size, oracle memory disambiguation, store-load forwarding = 1 cycle after store's or load's agen.\n\t* Note: A store searches the L1$ at commit. The store is released\n\t* from the SQ and window, whether it hits or misses. Store misses\n\t* are buffered until the block is allocated and the store is\n\t* performed in the L1$. While buffered, conflicting loads get\n\t* the store's data as they would from the SQ.\nL1$: 32 KB, 4-way set-assoc., 64B block size, 2-cycle search latency\nL2$: 1 MB, 8-way set-assoc., 64B block size, 12-cycle search latency\nL3$: 8 MB, 16-way set-assoc., 128B block size, 60-cycle search latency\nMain Memory: 150-cycle fixed search time\nSTORE QUEUE MEASUREMENTS---------------------------\nNumber of loads: 2\nNumber of loads that miss in SQ: 2 (100.00%)\nMEMORY HIERARCHY MEASUREMENTS----------------------\nL1$:\n\taccesses   = 3\n\tmisses     = 2\n\tmiss ratio = 66.67%\nL2$:\n\taccesses   = 2\n\tmisses     = 2\n\tmiss ratio = 100.00%\nL3$:\n\taccesses   = 2\n\tmisses     = 2\n\tmiss ratio = 100.00%\nILP LIMIT STUDY------------------------------------\ninstructions = 5\ncycles       = 229\nIPC          = 0.02\nCVP STUDY------------------------------------------\nprediction-eligible instructions = 4\ncorrect predictions              = 0 (0.00%)\nincorrect predictions            = 0 (0.00%)\n Read 5 instrs \n"
+    }
+  }
+}

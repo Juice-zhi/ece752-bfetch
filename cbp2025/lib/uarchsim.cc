@@ -36,16 +36,15 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "cbp.h"
 #include "resource_schedule.h"
 #include "uarchsim.h"
+#include "operand_readiness.h"
 #include "parameters.h"
 
-//uarchsim_t::uarchsim_t():window(WINDOW_SIZE),
-uarchsim_t::uarchsim_t()
-      :window_capacity(WINDOW_SIZE)
-      ,L3(L3_SIZE, L3_ASSOC, L3_BLOCKSIZE, L3_LATENCY, (cache_t *)NULL)
+uarchsim_t::uarchsim_t(bool campaign)
+      :L3(L3_SIZE, L3_ASSOC, L3_BLOCKSIZE, L3_LATENCY, (cache_t *)NULL)
       ,L2(L2_SIZE, L2_ASSOC, L2_BLOCKSIZE, L2_LATENCY, &L3)
       ,L1(L1_SIZE, L1_ASSOC, L1_BLOCKSIZE, L1_LATENCY, &L2)
       ,BP()
-      ,IC(IC_SIZE, IC_ASSOC, IC_BLOCKSIZE, 0, &L2) 
+      ,IC(IC_SIZE, IC_ASSOC, IC_BLOCKSIZE, 0, FETCH_MODEL_ICACHE ? &L2 : nullptr)
 {
    assert(WINDOW_SIZE != 0);
    //assert(FETCH_WIDTH);
@@ -55,46 +54,21 @@ uarchsim_t::uarchsim_t()
    spdlog::set_level(spdlog::level::info);
    spdlog::set_pattern("[%l]  %v");
 
-   assert(NUM_LDST_LANES > 0);
-   assert(NUM_ALU_LANES > 0);
-   ldst_lanes = ((NUM_LDST_LANES > 0) ? (new resource_schedule(NUM_LDST_LANES)) : ((resource_schedule *)NULL));
-   alu_lanes = ((NUM_ALU_LANES > 0) ? (new resource_schedule(NUM_ALU_LANES)) : ((resource_schedule *)NULL));
-
-   for (int i = 0; i < RFSIZE; i++)
-      RF[i] = 0;
-
-   num_fetched = 0;
-   num_fetched_branch = 0;
-   fetch_cycle = 0;
-
-   num_inst = 0;
-   num_uop = 0;
-   cycle = 0;
-
-   num_insts_per_epoch.clear();
-   num_cycles_per_epoch.clear();
-   last_epoch_end_cycle = 0;
-   end_current_begin_new_epoch(true/*first_epoch*/, false/*last_epoch*/, 0/*epoch_end_cycle*/);
- 
-   // CVP measurements
-   num_eligible = 0;
-   num_correct = 0;
-   num_incorrect = 0;
-
-   // stats
-   num_load = 0;
-   num_load_sqmiss = 0;
-
+   if (NUM_LDST_LANES) ldst_lanes = std::make_unique<resource_schedule>(NUM_LDST_LANES);
+   if (NUM_ALU_LANES) alu_lanes = std::make_unique<resource_schedule>(NUM_ALU_LANES);
+   rename.fill(MAX_CYCLE);
+   log_events = std::getenv("SIM_EVENT_LOG") != nullptr;
+   end_current_begin_new_epoch(true, false, 0);
    L1.enable_pf_tracking();
    L1.set_pf_fill_lru(PF_FILL_LRU_L1);
    L2.set_pf_fill_lru(PF_FILL_LRU_LLC);
    L3.set_pf_fill_lru(PF_FILL_LRU_LLC);
    if (MEM_CYCLES_PER_BLOCK > 0)
    {
-      mem_bw = new mem_bandwidth_t(MEM_CYCLES_PER_BLOCK);
-      L3.set_mem_bandwidth(mem_bw);
+      mem_bw = std::make_unique<mem_bandwidth_t>(MEM_CYCLES_PER_BLOCK);
+      L3.set_mem_bandwidth(mem_bw.get());
    }
-   if (BFETCH_ENABLE)
+   if (BFETCH_ENABLE || campaign)
    {
       BFetch::Config c;
       c.predictor = static_cast<LookaheadPredictor>(BFETCH_PRED);
@@ -106,20 +80,20 @@ uarchsim_t::uarchsim_t()
       c.per_load_filter = BFETCH_FILTER;
       c.filter_init = BFETCH_FILTER_INIT;
       c.filter_threshold = BFETCH_FILTER_THRESHOLD;
+      c.probe_phase = BFETCH_PROBE_PHASE;
       c.probe_period = BFETCH_PROBE_PERIOD;
       c.shadow = BFETCH_SHADOW;
+      c.training_policy = BFETCH_TRAINING_POLICY;
       bfetch.configure(c, (BFETCH_PRED == 2 || BFETCH_SHADOW) ? get_core_lookahead() : nullptr);
    }
 }
 
-uarchsim_t::~uarchsim_t() {
-}
 
 void uarchsim_t::end_current_begin_new_epoch(const bool first_epoch, const bool last_epoch, const uint64_t epoch_end_cycle)
 {
     if(!first_epoch)
     {
-        assert(epoch_end_cycle > last_epoch_end_cycle);
+        assert(epoch_end_cycle >= last_epoch_end_cycle);
         // update cycles for the previous epoch
         num_cycles_per_epoch.back() = epoch_end_cycle - last_epoch_end_cycle;
     }
@@ -135,771 +109,429 @@ void uarchsim_t::end_current_begin_new_epoch(const bool first_epoch, const bool 
     }
 }
 
-#define MAX(a, b) (((a) > (b)) ? (a) : (b))
-#define MIN(a, b) (((a) > (b)) ? (b) : (a))
+ExecuteInfo uarchsim_t::execution_info(const db_t &inst) const
+{
+   ExecuteInfo info;
+   info.dec_info.insn_class = inst.insn_class;
+   for (auto operand : {&inst.A, &inst.B, &inst.C})
+      if (operand->valid) info.dec_info.src_reg_info.push_back(operand->log_reg);
+   if (inst.D.valid) {
+      info.dec_info.dst_reg_info = inst.D.log_reg;
+      info.dst_reg_value = inst.D.value;
+   }
+   if (is_br(inst.insn_class)) info.taken = inst.is_taken;
+   info.next_pc = inst.next_pc;
+   if (inst.is_load || inst.is_store) {
+      info.mem_va = inst.addr;
+      info.mem_sz = inst.size;
+   }
+   return info;
+}
 
-PredictionRequest uarchsim_t::get_value_prediction_req_for_track(uint64_t cycle, uint64_t seq_no, uint8_t piece, db_t *inst)
+PredictionRequest uarchsim_t::value_request(const Op &op) const
 {
    PredictionRequest req;
-   req.seq_no = seq_no;
-   req.pc = inst->pc;
-   req.piece = piece;
-   req.cache_hit = HitMissInfo::Invalid;
-
-
-   switch(VPTracks(VP_TRACK)){
-   case VPTracks::ALL:
-         req.is_candidate = true;
-         break;
-   case VPTracks::LoadsOnly:
-         req.is_candidate = inst->is_load;
-         break;
-   case VPTracks::LoadsOnlyHitMiss:
-   {
-         req.is_candidate = inst->is_load;
-     
-         if(req.is_candidate)
-         {
-            req.cache_hit = HitMissInfo::Miss;
-            uint64_t exec_cycle = get_load_exec_cycle(inst);
-            if(L1.is_hit(exec_cycle, inst->addr))
-            {
-               req.cache_hit = HitMissInfo::L1DHit;
-            }
-            else if(L2.is_hit(exec_cycle, inst->addr))
-            {
-               req.cache_hit = HitMissInfo::L2Hit;
-            }
-            else if(L3.is_hit(exec_cycle, inst->addr))
-            {
-               req.cache_hit = HitMissInfo::L3Hit;
-            }
-         }
-         break;
-   }
-   default:
-         assert(false && "Invalid Track\n");
-         break;
+   req.seq_no = op->seq;
+   req.pc = op->inst.pc;
+   req.piece = op->piece;
+   req.is_candidate = VPTracks(VP_TRACK) == VPTracks::ALL || op->inst.is_load;
+   // The optional CVP oracle can inspect tags at fetch. A later execution
+   // time or future cache residency cannot be predicted by a second scheduler.
+   if (VPTracks(VP_TRACK) == VPTracks::LoadsOnlyHitMiss && op->inst.is_load) {
+      auto addr = op->inst.addr;
+      req.cache_hit = L1.is_resident(addr) ? HitMissInfo::L1DHit :
+                      L2.is_resident(addr) ? HitMissInfo::L2Hit :
+                      L3.is_resident(addr) ? HitMissInfo::L3Hit : HitMissInfo::Miss;
    }
    return req;
 }
 
-uint64_t uarchsim_t::get_load_exec_cycle(db_t *inst) const
+void uarchsim_t::observe(const char *event, uint64_t identity) const
 {
-   uint64_t exec_cycle = fetch_cycle;
-
-   // No need to re-access ICache because fetch_cycle has already been updated    
-   exec_cycle = exec_cycle + PIPELINE_FILL_LATENCY;
-
-   if (inst->A.valid) {
-      assert(inst->A.log_reg < RFSIZE);
-      if(inst->A.log_reg != RFZERO)
-      {
-          exec_cycle = MAX(exec_cycle, RF[inst->A.log_reg]);
-      }
-   }
-   if (inst->B.valid) {
-      assert(inst->B.log_reg < RFSIZE);
-      if(inst->A.log_reg != RFZERO)
-      {
-          exec_cycle = MAX(exec_cycle, RF[inst->B.log_reg]);
-      }
-   }
-   if (inst->C.valid) {
-      assert(inst->C.log_reg < RFSIZE);
-      if(inst->A.log_reg != RFZERO)
-      {
-          exec_cycle = MAX(exec_cycle, RF[inst->C.log_reg]);
-      }
-   }
-
-   if (ldst_lanes) exec_cycle = ldst_lanes->try_schedule(exec_cycle);
-
-   // AGEN takes 1 cycle.
-   exec_cycle = (exec_cycle + 1);
-
-   return exec_cycle;
+   if (log_events) fprintf(stderr, "E %s %" PRIu64 " %" PRIu64 "\n", event, cycle, identity);
 }
 
-void uarchsim_t::populate_exec_info(db_t *inst) 
+void uarchsim_t::rename_operands(const Op &op)
 {
-    _current_execute_info.reset();
-
-    populate_decode_info(inst);
-    _current_execute_info.dec_info = _current_decode_info;
-
-    if(is_br(inst->insn_class))
-    {
-        const bool branch_taken = inst->is_taken;
-        if(!is_cond_br(inst->insn_class))
-        {
-            assert(branch_taken);
-        }
-        _current_execute_info.taken.emplace(branch_taken);
-        //_current_execute_info.taken_target.emplace(inst->next_pc);
-    }
-    _current_execute_info.next_pc = inst->next_pc;
-
-    if(inst->is_load || inst->is_store)
-    {
-        _current_execute_info.mem_va.emplace(inst->addr);
-        _current_execute_info.mem_sz.emplace(inst->size);
-    }
-
-    if (inst->D.valid)
-    {
-        assert(inst->D.log_reg < RFSIZE);
-        _current_execute_info.dst_reg_value.emplace(inst->D.value);
-    }
-}
-
-void uarchsim_t::populate_decode_info(db_t *inst) 
-{
-    _current_decode_info.reset();
-    _current_decode_info.insn_class = inst->insn_class;
-
-    if (inst->A.valid) {
-        assert(inst->A.log_reg < RFSIZE);
-        _current_decode_info.src_reg_info.push_back(inst->A.log_reg);
-    }
-    if (inst->B.valid) {
-        assert(inst->B.log_reg < RFSIZE);
-        _current_decode_info.src_reg_info.push_back(inst->B.log_reg);
-    }
-    if (inst->C.valid) {
-        assert(inst->C.log_reg < RFSIZE);
-        _current_decode_info.src_reg_info.push_back(inst->C.log_reg);
-    }
-
-    // Anything to do if inst->D.log_reg != RFFLAGS
-    if (inst->D.valid)
-    {
-        assert(inst->D.log_reg < RFSIZE);
-        _current_decode_info.dst_reg_info.emplace(inst->D.log_reg);
-    }
-}
-
-const window_t& uarchsim_t::locate_entry_in_window(uint64_t seq_no, uint8_t piece) const
-{
-    const auto window_entry_it = std::lower_bound(window.begin(), window.end(), seq_no, [](const auto& window_entry, const uint64_t _my_seq)
-    {
-        return window_entry.seq_no < _my_seq;
-    });
-    assert(window_entry_it != window.end());
-    assert(window_entry_it->seq_no == seq_no);
-    assert(window_entry_it->piece == piece);
-    return *window_entry_it;
-}
-
-
-#if 0
-void uarchsim_t::step(db_t *inst) 
-{
-   spdlog::debug("Stepping, FC: {}",fetch_cycle);
-   inst->printInst(fetch_cycle);
-}
-#endif
-
-#if 1
-
-////////////////////////
-// Manage DQ
-////////////////////////
-void uarchsim_t::eval_decode(std::ostream& activity_trace, bool& activity_observed, const uint64_t current_cycle) 
-{
-   if(!DQ.empty())
-   {
-        bool process_dq = true;
-        while(process_dq)
-        {
-            auto dq_it = DQ.begin();
-            const auto [seq_no, piece, decode_cycle] = *dq_it;
-            assert(current_cycle <= decode_cycle);
-            if(current_cycle == decode_cycle)
-            {
-                const auto& window_entry = locate_entry_in_window(seq_no, piece);
-                assert(decode_cycle == window_entry.decode_cycle);
-                notify_instr_decode(window_entry.seq_no, window_entry.piece, window_entry.PC, window_entry.exec_info.dec_info, current_cycle);
-                DQ.pop_front();
-                process_dq = !DQ.empty();
-            }
-            else
-            {
-                process_dq = false;
-
-            }
-        }
-   }
-}
-
-////////////////////////
-// Manage AGEN
-////////////////////////
-void uarchsim_t::eval_aq(std::ostream& activity_trace, bool& activity_observed, const uint64_t current_cycle) 
-{
-   auto aq_it = AQ.begin();
-   while(aq_it != AQ.end())
-   {
-       const auto [seq_no, piece, agen_cycle] = *aq_it;
-       assert(current_cycle <= agen_cycle);
-       if(current_cycle == agen_cycle)
-       {
-           const auto& window_entry = locate_entry_in_window(seq_no, piece);
-           assert(is_mem(window_entry.exec_info.dec_info.insn_class));
-           assert(current_cycle > window_entry.decode_cycle);
-           assert(current_cycle <= window_entry.exec_cycle);
-           notify_agen_complete(window_entry.seq_no, window_entry.piece, window_entry.PC, window_entry.exec_info.dec_info, window_entry.exec_info.mem_va.value(), window_entry.exec_info.mem_sz.value(), current_cycle);
-           activity_trace<<current_cycle<<"::AGEN:"<<window_entry<<"\n";
-           activity_observed = true;
-           aq_it = AQ.erase(aq_it);
-       }
-       else
-       {
-           ++aq_it;
-       }
-   }
-}
-
-
-////////////////////////
-// Manage Execute
-////////////////////////
-void uarchsim_t::eval_exec(std::ostream& activity_trace, bool& activity_observed, const uint64_t current_cycle) 
-{
-   auto eq_it = EQ.begin();
-   while(eq_it != EQ.end())
-   {
-       const auto [seq_no, piece, exec_cycle] = *eq_it;
-       assert(current_cycle <= exec_cycle);
-       if(current_cycle == exec_cycle)
-       {
-           const auto& window_entry = locate_entry_in_window(seq_no, piece);
-           assert(window_entry.exec_cycle == exec_cycle);
-           notify_instr_execute_resolve(window_entry.seq_no, window_entry.piece, window_entry.PC, window_entry.pred_taken, window_entry.exec_info, current_cycle);
-           activity_trace<<current_cycle<<"::Executed:"<<window_entry<<"\n";
-           activity_observed = true;
-           eq_it = EQ.erase(eq_it);
-       }
-       else
-       {
-           ++eq_it;
-       }
-   }
-}
-
-/////////////////////////////
-// Manage window: retire.
-/////////////////////////////
-void uarchsim_t::eval_retire(std::ostream& activity_trace, bool& activity_observed, const uint64_t current_cycle) 
-{
-   while (!window.empty() && (current_cycle >= window.front().retire_cycle)) {
-      //window_t w = window.pop();
-      window_t w = window.front();
-      activity_trace<<current_cycle<<"::Retired:"<<w<<"\n";
-      activity_observed = true;
-
-      //window.pop();
-      window.pop_front();
-      notify_instr_commit(w.seq_no, w.piece, w.PC, w.pred_taken, w.exec_info, current_cycle);
-      if (BFETCH_ENABLE)
-         bfetch.on_commit(w.PC, w.exec_info);
-      if (VP_ENABLE && !VP_PERFECT)
-         updatePredictor(w.seq_no, w.addr, w.value, w.latency);
-   }
-}
-
-// Issue queued prefetches into free load/store slots between the previous fetch cycle and
-// this one. This is the original stride prefetcher logic, shared with B-Fetch.
-template <typename PF>
-void uarchsim_t::drain_prefetches(PF &pf)
-{
-   uint64_t tmp_previous_fetch_cycle;
-   Prefetch p;
-   bool issued;
-   while(pf.issue(p, fetch_cycle))
-   {
-      tmp_previous_fetch_cycle = MAX(previous_fetch_cycle, p.cycle_generated);
-      const uint64_t last_cycle = MIN(fetch_cycle, pf.last_issue_cycle(p));
-      issued = false;
-      while(tmp_previous_fetch_cycle <= last_cycle)
-      {
-         spdlog::debug("Issuing prefetch:{}", p);
-         uint64_t cycle_pf_exec = tmp_previous_fetch_cycle;
-
-         if(ldst_lanes) cycle_pf_exec = ldst_lanes->schedule(cycle_pf_exec, 0);
-
-         if(cycle_pf_exec != MAX_CYCLE)
-         {
-            L1.access(cycle_pf_exec, true, p.address, true, p.pc);
-            ++stat_pfs_issued_to_mem;
-            issued = true;
+   const auto &inst = op->inst;
+   size_t n = 0;
+   for_each_source(inst, [&](uint64_t reg) { op->producers[n++] = rename[reg]; });
+   // Every sibling reads the entering map. Other registers written by this
+   // macro (e.g. post-index base writeback) remain independent results.
+   if (inst.D.valid && inst.D.log_reg != RFZERO) {
+      const auto reg = inst.D.log_reg;
+      assert(reg < RFSIZE);
+      for (auto it = macro_destinations.rbegin(); it != macro_destinations.rend(); ++it) {
+         if (it->first == reg) {
+            op->previous_result_piece = it->second;
             break;
          }
-         else
-         {
-            tmp_previous_fetch_cycle++;
-            spdlog::debug("Could not find empty LDST slot for PF this cycle, increasing");
-         }
       }
-
-      if(!issued)
-      {
-         if (last_cycle < fetch_cycle)   // its window has passed without a free slot
-         {
-            pf.drop(p);
-            continue;
-         }
-         pf.put_back(p);
-         break;
-      }
+      macro_destinations.emplace_back(reg, op->seq);
+   }
+   if (inst.is_last_piece) {
+      for (auto [reg, seq] : macro_destinations) rename[reg] = seq;
+      macro_destinations.clear();
    }
 }
 
 void uarchsim_t::step(db_t *inst)
 {
-   spdlog::debug("Stepping, FC: {}",fetch_cycle);
-   bool activity_observed = false;
-   std::ostringstream activity_trace;
-
-   // Preliminary step: determine which piece of the instruction this is.
-   static uint8_t piece = UINT8_MAX;
-   //static uint64_t prev_pc = 0xdeadbeef;
-   piece = (piece == UINT8_MAX) ? 0 : (piece + 1);
-   //prev_pc = inst->pc;
-
-   assert(previous_fetch_cycle <= fetch_cycle);
-   // advancing the pipe for the cycles skipped due to mispred/flush etc
-   if(previous_fetch_cycle != fetch_cycle)
-   {
-       uint64_t temp_fetch_cycle = previous_fetch_cycle;
-       while(temp_fetch_cycle <= fetch_cycle)
-       {
-           eval_decode(activity_trace, activity_observed, temp_fetch_cycle);
-           eval_aq(activity_trace, activity_observed, temp_fetch_cycle);
-           eval_exec(activity_trace, activity_observed, temp_fetch_cycle);
-           eval_retire(activity_trace, activity_observed, temp_fetch_cycle);
-           temp_fetch_cycle++;
-       }
+   while (cycle < next_fetch || window.size() == WINDOW_SIZE || redirect || squash) next_cycle();
+   if (FETCH_MODEL_ICACHE) {
+      bool ready = false;
+      IC.request(cycle, inst->pc, CacheAccess::Fetch, 0, false, [&](uint64_t) { ready = true; });
+      L3.advance(cycle);
+      while (!ready) next_cycle();
    }
 
- 
-   // CVP variables
-   uint64_t seq_no = num_uop;
-   bool predictable = (inst->D.valid && (inst->D.log_reg != RFFLAGS));
-   PredictionResult pred;
-   uint64_t latency = 0;
-   // 
-   // Schedule the instruction's execution cycle.
-   //
-   uint64_t i;
-   uint64_t addr;
+   if (num_insts_per_epoch.back() == EPOCH_SIZE_INSTS)
+      end_current_begin_new_epoch(false, false, cycle);
 
-   if (FETCH_MODEL_ICACHE)
-   {
-      const uint64_t next_fetch_cycle = IC.access(fetch_cycle, true/*read*/, inst->pc);   // Note: I-cache hit latency is "0" (above), so fetch cycle doesn't increase on hits.
-      assert(next_fetch_cycle >= fetch_cycle);
-      // advancing the pipe for the cycles skipped due to L1I$ miss
-      if(next_fetch_cycle != fetch_cycle)
-      {
-          uint64_t temp_fetch_cycle = fetch_cycle;
-          while(temp_fetch_cycle <= next_fetch_cycle)
-          {
-              eval_decode(activity_trace, activity_observed, temp_fetch_cycle);
-              eval_aq(activity_trace, activity_observed, temp_fetch_cycle);
-              eval_exec(activity_trace, activity_observed, temp_fetch_cycle);
-              eval_retire(activity_trace, activity_observed, temp_fetch_cycle);
-              temp_fetch_cycle++;
-          }
-          fetch_cycle = next_fetch_cycle;
+   Op op = std::make_shared<Operation>();
+   op->inst = *inst;
+   op->info = execution_info(*inst);
+   op->seq = num_uop++;
+   op->fetched = cycle;
+   op->piece = next_piece;
+   next_piece = inst->is_last_piece ? 0 : next_piece + 1;
+   rename_operands(op);
+   if (VP_ENABLE) {
+      auto req = value_request(op);
+      const bool eligible = inst->D.valid && inst->D.log_reg != RFFLAGS && req.is_candidate;
+      auto pred = VP_PERFECT ? PredictionResult{inst->D.value, true} : getPrediction(req);
+      if (!VP_PERFECT)
+         speculativeUpdate(op->seq, eligible, eligible && pred.speculate ? (pred.predicted_value == inst->D.value) : 2,
+                           inst->pc, inst->next_pc, static_cast<uint8_t>(inst->insn_class), op->piece,
+                           inst->A.valid ? inst->A.log_reg : 0xdeadbeef, inst->B.valid ? inst->B.log_reg : 0xdeadbeef,
+                           inst->C.valid ? inst->C.log_reg : 0xdeadbeef, inst->D.valid ? inst->D.log_reg : 0xdeadbeef);
+      if (eligible && pred.speculate && inst->D.log_reg != RFZERO) {
+         op->value_predicted = pred.predicted_value == inst->D.value;
+         if (!op->value_predicted) squash = op;
       }
    }
-
-   // Predict at fetch time
-   if (VP_ENABLE)
-   {
-      if (VP_PERFECT)
-      {
-         PredictionRequest req = get_value_prediction_req_for_track(fetch_cycle, seq_no, piece, inst);
-         pred.predicted_value = inst->D.value;
-         pred.speculate = predictable && req.is_candidate;
-         predictable &= req.is_candidate;
-      }
-      else
-      {
-         PredictionRequest req = get_value_prediction_req_for_track(fetch_cycle, seq_no, piece, inst);
-         pred = getPrediction(req);
-         speculativeUpdate(seq_no, predictable, ((predictable && pred.speculate && req.is_candidate) ? ((pred.predicted_value == inst->D.value) ? 1 : 0) : 2),
-                           inst->pc, inst->next_pc, static_cast<uint8_t>(inst->insn_class), piece,
-                           (inst->A.valid ? inst->A.log_reg : 0xDEADBEEF),
-                           (inst->B.valid ? inst->B.log_reg : 0xDEADBEEF),
-                           (inst->C.valid ? inst->C.log_reg : 0xDEADBEEF),
-                           (inst->D.valid ? inst->D.log_reg : 0xDEADBEEF));
-         // Override any predictor attempting to predict an instruction that is not candidate.
-         pred.speculate &= req.is_candidate;
-         predictable &= req.is_candidate;
-      }
-   }
-   else {
-      pred.speculate = false;
-   }
- 
-   uint64_t exec_cycle = fetch_cycle + PIPELINE_FILL_LATENCY;
-
-   // instr src register readiness
-   if (inst->A.valid) {
-      assert(inst->A.log_reg < RFSIZE);
-      if(inst->A.log_reg != RFZERO)
-      {
-          exec_cycle = MAX(exec_cycle, RF[inst->A.log_reg]);
-      }
-   }
-   if (inst->B.valid) {
-      assert(inst->B.log_reg < RFSIZE);
-      if(inst->A.log_reg != RFZERO)
-      {
-          exec_cycle = MAX(exec_cycle, RF[inst->B.log_reg]);
-      }
-   }
-   if (inst->C.valid) {
-      assert(inst->C.log_reg < RFSIZE);
-      if(inst->A.log_reg != RFZERO)
-      {
-          exec_cycle = MAX(exec_cycle, RF[inst->C.log_reg]);
-      }
-   }
-
-   // Schedule an execution lane. -> earliest an execution lane is available
-   if (inst->is_load || inst->is_store) {
-      if (ldst_lanes) exec_cycle = ldst_lanes->schedule(exec_cycle);
-   }
-   else 
-   {
-      if (alu_lanes) exec_cycle = alu_lanes->schedule(exec_cycle);
-   }
-
-   const uint64_t agen_cycle = is_mem(inst->insn_class) ? (exec_cycle + 1) : UINT64_MAX;
-
-   if (inst->is_load) {
-     
-      latency = exec_cycle; // record start of execution
-
-      // AGEN takes 1 cycle.
-      exec_cycle = (exec_cycle + 1);
-
-      // Train the prefetcher when the load finds out its outcome in the L1D
-      if (PREFETCHER_ENABLE)
-      {
-         // Generate prefetches ahead of time as in "Effective Hardware-Based Data Prefetching for High-Performance Processors"
-         // Instruction PC will be 4B aligned.
-         prefetcher.lookahead((inst->pc >> 2), fetch_cycle);
-
-         // Train the prefetcher 
-         const bool hit = L1.is_hit(exec_cycle, inst->addr);
-         PrefetchTrainingInfo info{inst->pc >> 2, inst->addr, 0, hit};
-         prefetcher.train(info);
-      }
-
-      // Search D$ using AGEN's cycle.
-      uint64_t data_cache_cycle;
-      if (PERFECT_CACHE)
-         data_cache_cycle = exec_cycle + L1_LATENCY;
-      else
-         data_cache_cycle = L1.access(exec_cycle, true/*read*/, inst->addr);
-
-      // Search of SQ takes 1 cycle after AGEN cycle.
-      exec_cycle = (exec_cycle + 1);
-
-      bool inc_sqmiss = false;
-      uint64_t temp_cycle = 0;
-      for (i = 0, addr = inst->addr; i < inst->size; i++, addr++) {
-         if ((SQ.find(addr) != SQ.end()) && (exec_cycle < SQ[addr].ret_cycle)) {
-            // SQ hit: the byte's timestamp is the later of load's execution cycle and store's execution cycle
-            temp_cycle = MAX(temp_cycle, MAX(exec_cycle, SQ[addr].exec_cycle));
-         }
-         else {
-            // SQ miss: the byte's timestamp is its availability in L1 D$
-            temp_cycle = MAX(temp_cycle, data_cache_cycle);
-            inc_sqmiss = true;
-         }
-      }
-
-      num_load++;                   // stat
-      num_load_sqmiss += (inc_sqmiss ? 1 : 0);      // stat
-
-      assert(temp_cycle >= exec_cycle);
-      exec_cycle = temp_cycle;
-
-      latency = (exec_cycle - latency); // end of execution minus start of execution
-      assert(latency >= 2); // 2 cycles if all bytes hit in SQ
-   }
-   else {
-      // Determine the fixed execution latency based on ALU type.
-      if (inst->insn_class == InstClass::fpInstClass)
-         latency = FP_EXEC_LATENCY;
-      else if (inst->insn_class == InstClass::slowAluInstClass)
-         latency = SLOW_ALU_EXEC_LATENCY;
-      else
-         latency = DEFAULT_EXEC_LATENCY;
-
-      // Account for execution latency.
-      exec_cycle += latency;
-   }
-
-   activity_observed = true;
-
-   // Drain prefetches from PF Queue
-   // The idea is that a prefetch can go only if there is a free LDST slot "this" cycle
-   // Here, "this" means all the cycles between the previous fetch cycle and the current one since all fetched ld/st will have been
-   // scheduled and prefetch can correctly "steal" ld/st slots.
-   if(PREFETCHER_ENABLE)
-      drain_prefetches(prefetcher);
-   if(BFETCH_ENABLE)
-   {
-      drain_prefetches(bfetch);
-      for (const auto &f : L1.take_pf_feedback())
-         bfetch.filter_feedback(f.first, f.second);
-   }
-
-   // Update the instruction count and simulation cycle (max. completion cycle among all scheduled instructions).
-   num_uop += 1;
-   num_inst += inst->is_last_piece;
-   cycle = MAX(cycle, exec_cycle);
-
-   // Update destination register timestamp.
-   bool squash = false;
-   if (inst->D.valid) {
-      assert(inst->D.log_reg < RFSIZE);
-      //if ((inst->D.log_reg != RFFLAGS) && (inst->D.log_reg != RFZERO)) 
-      if (inst->D.log_reg != RFZERO)
-      {
-         squash = (pred.speculate && (pred.predicted_value != inst->D.value));         
-         RF[inst->D.log_reg] = ((pred.speculate && (pred.predicted_value == inst->D.value)) ? fetch_cycle : exec_cycle);
-         activity_observed = true;
-      }
-      // B-Fetch's alternate register file sees the value once it is produced.
-      if (BFETCH_ENABLE)
-         bfetch.record_write(inst->D.log_reg, seq_no, inst->D.value, exec_cycle);
-   }
-
-   // Update SQ byte timestamps.
+   window.push_back(op);
+   decoding.push_back(op);
+   waiting.push_back(op);
    if (inst->is_store) {
-      uint64_t data_cache_cycle;
-      if (!WRITE_ALLOCATE || PERFECT_CACHE)
-         data_cache_cycle = exec_cycle;
-      else
-         data_cache_cycle = L1.access(exec_cycle, true, inst->addr);
+      unknown_stores.insert(op->seq);
+      stores.push_back(op);
+   }
+   if (inst->is_load && PREFETCHER_ENABLE) prefetcher.lookahead(inst->pc >> 2, cycle);
 
-      uint64_t ret_cycle = MAX(data_cache_cycle, (window.empty() ? 0 : window.back().retire_cycle));
-      for (i = 0, addr = inst->addr; i < inst->size; i++, addr++) {
-         SQ[addr].exec_cycle = exec_cycle;
-         SQ[addr].ret_cycle = ret_cycle;
+   observe("FETCH", op->seq);
+   notify_instr_fetch(op->seq, op->piece, inst->pc, cycle);
+   const bool branch = is_br(inst->insn_class);
+   op->mispredicted = BP.predict(op->seq, op->piece, inst->insn_class, inst->pc,
+                                  inst->is_taken, inst->next_pc, cycle);
+   if (branch) {
+      op->pred_taken = !is_cond_br(inst->insn_class) || (inst->is_taken != op->mispredicted);
+      if (BP.history_policy() == CoreHistoryPolicy::CbpFetch)
+         publish_history(op);
+      branches.push_back(op);
+      if (BFETCH_ENABLE) {
+         bfetch.on_branch_prediction(op->seq, inst->pc, is_cond_br(inst->insn_class), is_uncond_ind_br(inst->insn_class));
+         assert(brecs && !brecs->empty() && brecs->front().pc == inst->pc);
+         const size_t depth = std::min<size_t>(brecs->size(), std::max<uint64_t>(1, BFETCH_MAX_DEPTH));
+         op->trace_context = std::make_shared<std::deque<BranchRecord>>(brecs->begin(), brecs->begin() + depth);
       }
    }
-
-   // CVP measurements
-   num_eligible += (predictable ? 1 : 0);
-   num_correct += ((predictable && pred.speculate && !squash) ? 1 : 0);
-   num_incorrect += ((predictable && pred.speculate && squash) ? 1 : 0);
-
-   /////////////////////////////
-   // Manage window: dispatch.
-   /////////////////////////////
-   //window.push({MAX(exec_cycle, (window.empty() ? 0 : window.peektail().retire_cycle)),
-   //            seq_no,
-   //            ((inst->is_load || inst->is_store) ? inst->addr : 0xDEADBEEF),
-   //            ((inst->D.valid && (inst->D.log_reg != RFFLAGS)) ? inst->D.value : 0xDEADBEEF),
-     //      latency});
-   //window_t (uint64_t _seq_no, uint64_t _PC, uint64_t _fetch_cycle, uint64_t _decode_cycle, uint64_t _exec_cycle, ExecuteInfo _exec_info, uint64_t _retire_cycle, uint64_t _addr, uint64_t _value, uint64_t _latency)
-   const uint64_t decode_cycle = fetch_cycle+DQ_LATENCY;
-   populate_exec_info(inst);
-   assert(fetch_cycle < exec_cycle);
-   const uint64_t predict_cycle = fetch_cycle;
-   window.push_back({seq_no,
-               piece,
-               inst->pc,
-               fetch_cycle,
-               decode_cycle,
-               exec_cycle,
-               _current_execute_info,
-               MAX(exec_cycle, (window.empty() ? 0 : window.back().retire_cycle)), //retire_cycle
-               ((inst->is_load || inst->is_store) ? inst->addr : 0xDEADBEEF), // addr
-               ((inst->D.valid && (inst->D.log_reg != RFFLAGS)) ? inst->D.value : 0xDEADBEEF), //value
-           latency}); //latency
-   activity_trace<<fetch_cycle<<"::Fetched:"<<window.back()<<" Inst:"<<*inst<<"\n";
-   activity_observed = true;
-   assert(window.size() <= window_capacity);
-
-   notify_instr_fetch(seq_no, piece, inst->pc, fetch_cycle);
-
-   DQ.push_back(std::make_tuple(seq_no, piece, decode_cycle));
-   if(is_mem(inst->insn_class))
-   {
-       AQ.push_back(std::make_tuple(seq_no, piece, agen_cycle));
-       assert(AQ.size() <= window_capacity);
-   }
-   EQ.push_back(std::make_tuple(seq_no, piece, exec_cycle));
-
-   /////////////////////////////
-   // Manage fetch cycle.
-   /////////////////////////////
-   previous_fetch_cycle = fetch_cycle;
-   assert(window.front().retire_cycle > fetch_cycle);
-
-   const bool is_branch = is_br(inst->insn_class);
-   if (squash) // control dependency on the retire cycle of the value-mispredicted instruction
-   {            
-      num_fetched = 0;          // new fetch bundle
-      //assert(!window.empty() && (fetch_cycle < window.peektail().retire_cycle));
-      //fetch_cycle = window.peektail().retire_cycle;
-      assert(!window.empty() && (fetch_cycle < window.back().retire_cycle));
-      fetch_cycle = window.back().retire_cycle;
-   }
-   else if (window.size() == window_capacity) 
-   {
-      if (fetch_cycle < window.front().retire_cycle) 
-      {
-         num_fetched = 0;       // new fetch bundle
-         fetch_cycle = window.front().retire_cycle;
-      }
-   }
-   else {               // fetch bundle constraints
-       bool stop = false;
-
-       // Finite fetch bundle.
-       if (FETCH_WIDTH > 0) 
-       {
-           num_fetched += inst->is_last_piece;
-           if (num_fetched == FETCH_WIDTH)
-           {
-               stop = true;
-           }
-       }
-
-       // Finite branch throughput.
-       if ((FETCH_NUM_BRANCH > 0) && is_branch) 
-       {
-           num_fetched_branch++;
-           if (num_fetched_branch == FETCH_NUM_BRANCH)
-           {
-               stop = true;
-           }
-       }
-
-       // Indirect branch constraint.
-       if (FETCH_STOP_AT_INDIRECT && is_uncond_ind_br(inst->insn_class))
-       {
-           stop = true;
-       }
-
-       // Taken branch constraint.
-       if(FETCH_STOP_AT_TAKEN && inst->is_taken)
-       {
-           const bool taken_branch = (is_cond_br(inst->insn_class) && (inst->next_pc != (inst->pc + 4))) || is_uncond_br(inst->insn_class);
-           if(!taken_branch)
-           {
-               std::cout<<activity_trace.str()<<std::endl;
-               std::cout<<"FailingInstr"<<*inst<<std::endl;
-           }
-           assert(taken_branch);
-           stop = true;
-       }
-
-       if (stop) 
-       {
-           // new fetch bundle
-           num_fetched = 0;
-           num_fetched_branch = 0;
-           fetch_cycle++;
-       }
-   }
-   // Account for the effect of a mispredicted branch on the fetch cycle.
-   // TODO:: capture taken_target
-   bool br_mispred = false;
-   // Always consult the predictor so it records prediction-time state and keeps training, and so its
-   // accuracy is still reported. Under PERFECT_BRANCH_PRED the core simply ignores its mispredictions.
-   // (Skipping the call, as the original code did, crashes the bundled TAGE-SC-L at update time.)
-   // B-Fetch looks ahead when the branch decodes, before any predictor learns this branch's outcome.
-   if (BFETCH_ENABLE && is_branch)
-   {
-      assert(brecs && !brecs->empty() && brecs->front().pc == inst->pc);
-      bfetch.on_branch_decode(*brecs, predict_cycle + DQ_LATENCY);
-   }
-   const bool predictor_mispred = BP.predict(seq_no, piece, inst->insn_class, inst->pc, inst->next_pc, predict_cycle);
-   if (BFETCH_ENABLE && is_branch)
-      bfetch.on_branch_fetch(brecs->front(), !predictor_mispred);
-   if (predictor_mispred && !PERFECT_BRANCH_PRED)
-   {
-       br_mispred = true;
-       // setting fetched/fetched_branch for the next cycle
-       num_fetched = 0;
-       num_fetched_branch = 0;
-       fetch_cycle = MAX(fetch_cycle, exec_cycle);
-       assert(fetch_cycle > predict_cycle);
-       cycles_on_wrong_path += (fetch_cycle - predict_cycle);
-       BP.update_cycles_on_wrong_path(fetch_cycle - predict_cycle);
-   }
-
-   if(is_branch)
-   {
-       bool predicted_taken = false;
-       if(is_cond_br(inst->insn_class))
-       {
-           // The predictor's own direction, so its update sees the same pred_dir as in a normal run.
-           predicted_taken = predictor_mispred ? !_current_execute_info.taken.value() : _current_execute_info.taken.value();
-       }
-       else
-       {
-           predicted_taken = true;
-           if(!_current_execute_info.taken.value())
-           {
-               std::cout<<"About to assert!"<<std::endl;
-               inst->printInst(fetch_cycle);
-           }
-           assert(_current_execute_info.taken.value());
-       }
-       window.back().update_pred_taken(predicted_taken);
-   }
-
-   const uint64_t oldest_pf_cycle = MIN(prefetcher.get_oldest_pf_cycle(), bfetch.get_oldest_pf_cycle());
-   spdlog::debug("Updating base_cycle to {}", MIN(fetch_cycle, oldest_pf_cycle));
-
-   // Attempt to advance the base cycles of resource schedules.
-   // Note : We may have some prefetches to issue still that are older than the fetch cycle.
-   if (ldst_lanes) ldst_lanes->advance_base_cycle(MIN(fetch_cycle, oldest_pf_cycle));
-   if (alu_lanes) alu_lanes->advance_base_cycle(MIN(fetch_cycle, oldest_pf_cycle));
-   if (mem_bw) mem_bw->advance(MIN(fetch_cycle, oldest_pf_cycle));   // later memory requests start no earlier
-   const bool dump_activity = LOG_LEVEL != 0 && (fetch_cycle>= LOG_START_CYCLE) && (fetch_cycle<=LOG_END_CYCLE);
-   if(dump_activity && activity_observed)
-   {
-       std::cout<<activity_trace.str();
-   }
-
-   if(inst->is_last_piece)
-   {
-       piece = UINT8_MAX;
-   }
-
+   // A not-taken prediction fetches pc+4. Direction can be wrong even when
+   // this is precisely the taken successor. No target is inferred for an
+   // actually not-taken branch, whose taken target is absent from the trace.
+   const bool correct_fallthrough = is_cond_br(inst->insn_class) && !op->pred_taken &&
+                                    inst->is_taken && inst->next_pc == inst->pc + 4;
+   if (op->mispredicted && !correct_fallthrough && !PERFECT_BRANCH_PRED) redirect = op;
+   num_fetched += inst->is_last_piece;
+   num_fetched_branch += branch;
+   if ((FETCH_WIDTH && num_fetched >= FETCH_WIDTH) ||
+       (FETCH_NUM_BRANCH && num_fetched_branch >= FETCH_NUM_BRANCH) ||
+       (FETCH_STOP_AT_INDIRECT && is_uncond_ind_br(inst->insn_class)) ||
+       (FETCH_STOP_AT_TAKEN && branch && (PERFECT_BRANCH_PRED ? inst->is_taken : op->pred_taken)))
+      next_fetch = cycle + 1;
+   num_inst += inst->is_last_piece;
    num_insts_per_epoch.back() += inst->is_last_piece;
-   const bool end_of_epoch = num_insts_per_epoch.back() == EPOCH_SIZE_INSTS;
-   if(end_of_epoch)
-   {
-       end_current_begin_new_epoch(false/*first_epoch*/, false/*last_epoch*/, predict_cycle);
-   }
-
 }
-#endif
 
+bool uarchsim_t::producer_ready(uint64_t seq) const
+{
+   // The trace identifies whole source registers, without lane read masks.
+   // Wait for every piece contributing to that register's version. Retirement
+   // of a piece implies completion of it and all its older siblings.
+   while (seq != MAX_CYCLE && seq >= window.front()->seq) {
+      const auto &producer = window.at(seq - window.front()->seq);
+      if (!producer->complete && !producer->value_predicted) return false;
+      seq = producer->previous_result_piece;
+   }
+   return true;
+}
+
+// Only this issue predicate may compare trace addresses for unknown older stores.
+// Unsigned distances implement overlap of nonempty circular byte ranges, even at UINT64_MAX.
+bool uarchsim_t::blocked_by_store(const Op &load) const
+{
+   for (auto seq : unknown_stores) {
+      if (seq >= load->seq) break;
+      if (memory_policy == MemoryDisambiguation::Conservative) return true;
+      const auto &store = window.at(seq - window.front()->seq)->inst;
+      if (load->inst.addr - store.addr < store.size || store.addr - load->inst.addr < load->inst.size)
+         return true;
+   }
+   return false;
+}
+
+void uarchsim_t::issue_demands()
+{
+   bool mem_full = false, alu_full = false;
+   for (auto it = waiting.begin(); it != waiting.end() && !(mem_full && alu_full);) {
+      const Op &op = *it;
+      if (cycle - op->fetched < PIPELINE_FILL_LATENCY) break;
+      const auto &inst = op->inst;
+      bool memory = inst.is_store || inst.is_load;
+      auto &full = memory ? mem_full : alu_full;
+      if (full || !std::all_of(op->producers.begin(), op->producers.end(),
+                               [this](auto seq) { return producer_ready(seq); })
+               || (inst.is_load && blocked_by_store(op))) {
+         ++it;
+         continue;
+      }
+      auto &lanes = memory ? ldst_lanes : alu_lanes;
+      if (lanes && lanes->schedule(cycle, 0) == MAX_CYCLE) {
+         full = true;
+         ++it;
+         continue;
+      }
+      if (inst.is_load && !unknown_stores.empty() && *unknown_stores.begin() < op->seq)
+         ++loads_bypassing_unknown_stores;
+      op->issued = cycle;
+      observe("ISSUE", op->seq);
+      if (memory) agen.push_back(op);
+      if (!inst.is_load) {
+         uint64_t latency = inst.insn_class == InstClass::fpInstClass ? FP_EXEC_LATENCY :
+                            inst.insn_class == InstClass::slowAluInstClass ? SLOW_ALU_EXEC_LATENCY :
+                            DEFAULT_EXEC_LATENCY;
+         completions[cycle + latency].push_back(op);
+      }
+      it = waiting.erase(it);
+   }
+}
+
+std::optional<uint64_t> uarchsim_t::forwarding_store(uint64_t addr, uint64_t load_seq) const
+{
+   for (auto it = stores.rbegin(); it != stores.rend(); ++it) {
+      const auto &store = **it;
+      if (store.seq >= load_seq || !store.store_bytes_available) continue;
+      // Unsigned distance also handles a store crossing the address-space end.
+      if (addr - store.inst.addr < store.inst.size) return store.seq;
+   }
+   return std::nullopt;
+}
+
+void uarchsim_t::address_ready(const Op &op)
+{
+   const auto &i = op->inst;
+   observe("AGEN", op->seq);
+   notify_agen_complete(op->seq, op->piece, i.pc, op->info.dec_info, i.addr, i.size, cycle);
+   if (i.is_store) {
+      op->store_bytes_available = true;
+      unknown_stores.erase(op->seq);
+   }
+   bool misses_sq = false;
+   for (uint64_t done = 0; done < i.size;) {
+      const uint64_t addr = i.addr + done;
+      const uint64_t bytes = std::min(i.size - done, L1_BLOCKSIZE - addr % L1_BLOCKSIZE);
+      done += bytes;
+      if (i.is_store) {
+         if (WRITE_ALLOCATE && !PERFECT_CACHE) {
+            ++op->outstanding;
+            L1.request(cycle, addr, CacheAccess::Store, 0, false,
+                       [op](uint64_t) { --op->outstanding; });
+         }
+         continue;
+      }
+      bool needs_data = false;
+      for (uint64_t b = 0; b < bytes && (!needs_data || log_events); ++b) {
+         const auto source = forwarding_store(addr + b, op->seq);
+         needs_data |= !source.has_value();
+         if (log_events) {
+            if (source) fprintf(stderr, "E LOAD_BYTE %" PRIu64 " %" PRIu64 " %" PRIu64 " store %" PRIu64 "\n",
+                                cycle, op->seq, addr + b, *source);
+            else fprintf(stderr, "E LOAD_BYTE %" PRIu64 " %" PRIu64 " %" PRIu64 " cache\n", cycle, op->seq, addr + b);
+         }
+      }
+      misses_sq |= needs_data;
+      if (needs_data) ++op->outstanding;
+      auto ready = [this, op](uint64_t when) {
+         if (--op->outstanding == 0)
+            completions[std::max(when, op->issued + 2)].push_back(op);
+      };
+      const bool train = PREFETCHER_ENABLE && addr == i.addr;
+      auto lookup = [this, pc=i.pc, addr, bytes, train](bool hit) {
+         if (train) prefetcher.train({pc >> 2, addr, bytes, !hit});
+      };
+      if (!PERFECT_CACHE) {
+         L1.request(cycle, addr, needs_data ? CacheAccess::Load : CacheAccess::ForwardedLoad,
+                    0, false, needs_data ? cache_t::Ready(ready) : cache_t::Ready{}, lookup);
+      } else {
+         lookup(true);
+      }
+   }
+   if (i.is_load) {
+      ++num_load;
+      num_load_sqmiss += misses_sq;
+      if (!misses_sq || PERFECT_CACHE) {
+         auto latency = misses_sq ? std::max<uint64_t>(1, L1_LATENCY) : 1;
+         completions[cycle + latency].push_back(op);
+      }
+   }
+}
+
+void uarchsim_t::publish_history(const Op &op)
+{
+   const auto &i = op->inst;
+   observe("CORE_HISTORY", op->seq);
+   BP.resolve_history(op->seq, op->piece, i.pc, i.insn_class, i.is_taken, op->pred_taken, i.next_pc);
+}
+
+void uarchsim_t::train_bfetch(const Op &op)
+{
+   const auto &i = op->inst;
+   observe("BF_TRAIN", op->seq);
+   bfetch.train_branch(op->seq, i.pc, i.next_pc, i.is_taken, i.insn_class, op->pred_taken);
+}
+
+void uarchsim_t::writeback()
+{
+   auto due = completions.find(cycle);
+   if (due == completions.end()) return;
+   auto &ops = due->second;
+   std::sort(ops.begin(), ops.end(), [](const Op &a, const Op &b) { return a->seq < b->seq; });
+   for (const auto &op : ops) {
+      assert(!op->complete);
+      op->complete = true;
+      op->completed_at = cycle;
+      if (op == redirect) {
+         uint64_t penalty = cycle - op->fetched;
+         cycles_on_wrong_path += penalty;
+         BP.update_cycles_on_wrong_path(penalty);
+         redirect.reset();
+      }
+      const auto &inst = op->inst;
+      if (BFETCH_ENABLE && inst.D.valid)
+         bfetch.record_write(inst.D.log_reg, op->seq, inst.D.value, cycle);
+   }
+   while (!branches.empty() && branches.front()->complete) {
+      auto op = branches.front();
+      branches.pop_front();
+      if (BP.history_policy() == CoreHistoryPolicy::ResolvedPrefix)
+         publish_history(op);
+      if (BFETCH_ENABLE && bfetch.training_policy() == BFetchTrainingPolicy::ResolvedPrefix)
+         train_bfetch(op);
+   }
+   for (const auto &op : ops) {
+      observe("COMPLETE", op->seq);
+      if (is_cond_br(op->inst.insn_class)) observe("PRED_TRAIN", op->seq);
+      notify_instr_execute_resolve(op->seq, op->piece, op->inst.pc, op->pred_taken, op->info, cycle);
+   }
+   completions.erase(due);
+}
+
+void uarchsim_t::retire()
+{
+   while (!window.empty() && window.front()->complete) {
+      auto op = window.front();
+      window.pop_front();
+      op->retired = true;
+      if (op == squash) squash.reset();
+      observe("RETIRE", op->seq);
+      notify_instr_commit(op->seq, op->piece, op->inst.pc, op->pred_taken, op->info, cycle);
+      if (BFETCH_ENABLE) {
+         const auto &i = op->inst;
+         if (is_br(i.insn_class) && bfetch.training_policy() == BFetchTrainingPolicy::Retirement)
+            train_bfetch(op);
+         bfetch.on_commit(i.pc, op->info);
+      }
+      if (VP_ENABLE && !VP_PERFECT)
+         updatePredictor(op->seq, op->info.mem_va.value_or(0xdeadbeef),
+                         op->info.dec_info.dst_reg_info == RFFLAGS ? 0xdeadbeef : op->info.dst_reg_value.value_or(0xdeadbeef),
+                         op->completed_at - op->issued);
+      if (op->inst.is_last_piece) sample_retirement(op->inst, op->mispredicted);
+   }
+   while (!stores.empty() && stores.front()->retired && !stores.front()->outstanding)
+      stores.pop_front();
+}
+
+template<class PF>
+void uarchsim_t::issue_prefetches(PF &pf, CacheAccess kind)
+{
+   Prefetch p;
+   while (pf.issue(p, cycle)) {
+      if (cycle > pf.last_issue_cycle(p)) {
+         pf.drop(p);
+         continue;
+      }
+      if (ldst_lanes && ldst_lanes->schedule(cycle, 0) == MAX_CYCLE) {
+         pf.put_back(p);
+         break;
+      }
+      observe(kind == CacheAccess::Stride ? "STRIDE" : "BFETCH", p.address);
+      L1.request(cycle, p.address, kind, p.pc, p.probe);
+      ++stat_pfs_issued_to_mem;
+   }
+}
+
+void uarchsim_t::deliver_feedback()
+{
+   for (const auto &f : L1.take_pf_feedback()) {
+      assert(f.cycle <= cycle);
+      bfetch.filter_feedback(f.pc, f.useful, f.probe, cycle);
+   }
+}
+
+void uarchsim_t::next_cycle()
+{
+   ++cycle;
+   num_fetched = num_fetched_branch = 0;
+   if (ldst_lanes) ldst_lanes->advance_base_cycle(cycle);
+   if (alu_lanes) alu_lanes->advance_base_cycle(cycle);
+   L3.advance(cycle);
+   while (!agen.empty()) {
+      address_ready(agen.front());
+      agen.pop_front();
+   }
+   L3.advance(cycle);
+   writeback();
+   retire();
+   if (BFETCH_ENABLE) {
+      deliver_feedback();
+      bfetch.tick(cycle);
+   }
+   while (!decoding.empty() && cycle - decoding.front()->fetched >= DQ_LATENCY) {
+      auto op = decoding.front();
+      decoding.pop_front();
+      observe("DECODE", op->seq);
+      notify_instr_decode(op->seq, op->piece, op->inst.pc, op->info.dec_info, cycle);
+      if (op->trace_context) {
+         bfetch.on_branch_decode(std::move(op->trace_context), cycle);
+      }
+   }
+   issue_demands();
+   if (PREFETCHER_ENABLE) issue_prefetches(prefetcher, CacheAccess::Stride);
+   if (BFETCH_ENABLE) issue_prefetches(bfetch, CacheAccess::BFetch);
+   L3.advance(cycle);
+}
+
+void uarchsim_t::finish()
+{
+   while (!window.empty()) next_cycle();
+}
 
 
 #define KILOBYTE    (1<<10)
 #define MEGABYTE    (1<<20)
-#define SCALED_SIZE(size)   ((size/KILOBYTE >= KILOBYTE) ? (size/MEGABYTE) : (size/KILOBYTE))
-#define SCALED_UNIT(size)   ((size/KILOBYTE >= KILOBYTE) ? "MB" : "KB")
+#define SCALED_SIZE(size)   ((size) >= MEGABYTE ? (size)/MEGABYTE : ((size) >= KILOBYTE ? (size)/KILOBYTE : (size)))
+#define SCALED_UNIT(size)   ((size) >= MEGABYTE ? "MB" : ((size) >= KILOBYTE ? "KB" : "B"))
 
-
-uint64_t uarchsim_t::get_current_fetch_cycle() const {
-    return fetch_cycle;
-}
 
 void uarchsim_t::output() 
 {
@@ -916,6 +548,7 @@ void uarchsim_t::output()
    //printf("VP_ENABLE = %d\n", (VP_ENABLE ? 1 : 0));
    //printf("VP_PERFECT = %s\n", (VP_ENABLE ? (VP_PERFECT ? "1" : "0") : "n/a"));
    //printf("VP_TRACK = %s\n", (VP_ENABLE ? get_track_name(VP_TRACK) : "n/a"));
+   printf("EPOCH_SIZE_INSTS = %lu\n", EPOCH_SIZE_INSTS);
    printf("WINDOW_SIZE = %lu\n", WINDOW_SIZE);
    printf("FETCH_WIDTH = %lu\n", FETCH_WIDTH);
    printf("FETCH_NUM_BRANCH = %lu\n", FETCH_NUM_BRANCH);
@@ -936,12 +569,11 @@ void uarchsim_t::output()
    printf("WRITE_ALLOCATE = %s\n", (WRITE_ALLOCATE ? "1" : "0"));
    printf("Within-pipeline factors:\n");
    printf("\tAGEN latency = 1 cycle\n");
-   printf("\tStore Queue (SQ): SQ size = window size, oracle memory disambiguation, store-load forwarding = 1 cycle after store's or load's agen.\n");
-   printf("\t* Note: A store searches the L1$ at commit. The store is released\n");
-   printf("\t* from the SQ and window, whether it hits or misses. Store misses\n");
-   printf("\t* are buffered until the block is allocated and the store is\n");
-   printf("\t* performed in the L1$. While buffered, conflicting loads get\n");
-   printf("\t* the store's data as they would from the SQ.\n");
+   printf("MEMORY_DISAMBIGUATION = %s\n", memory_disambiguation().data());
+   printf("Loads issued with an unresolved older store = %" PRIu64 "\n", loads_bypassing_unknown_stores);
+   printf("\tSQ: forward available older buffered bytes at AGEN, return one cycle later.\n");
+   printf("\tStore write-allocate at AGEN; release after retirement and allocation in store order.\n");
+   printf("Terminal buffered stores = %zu\n", stores.size());
    if (FETCH_MODEL_ICACHE) {
       printf("I$: %lu %s, %lu-way set-assoc., %luB block size\n",
          SCALED_SIZE(IC_SIZE), SCALED_UNIT(IC_SIZE), IC_ASSOC, IC_BLOCKSIZE);
@@ -959,7 +591,7 @@ void uarchsim_t::output()
       printf("Main Memory bandwidth: unlimited\n");
    printf("---------------------------STORE QUEUE MEASUREMENTS (Full Simulation i.e. Counts Not Reset When Warmup Ends)---------------------------\n");
    printf("Number of loads: %lu\n", num_load);
-   printf("Number of loads that miss in SQ: %lu (%.2f%%)\n", num_load_sqmiss, 100.0*(double)num_load_sqmiss/(double)num_load);
+   printf("Number of loads that miss in SQ: %lu (%.2f%%)\n", num_load_sqmiss, num_load ? 100.0*num_load_sqmiss/num_load : 0.0);
    printf("Number of PFs issued to the memory system %lu\n", stat_pfs_issued_to_mem);
    printf("---------------------------------------------------------------------------------------------------------------------------------------\n");
    printf("------------------------MEMORY HIERARCHY MEASUREMENTS (Full Simulation i.e. Counts Not Reset When Warmup Ends)-------------------------\n");
@@ -986,7 +618,7 @@ void uarchsim_t::output()
    printf("instructions = %lu\n", num_inst);
    printf("cycles       = %lu\n", cycle);
    printf("CycWP        = %lu\n", cycles_on_wrong_path);
-   printf("IPC          = %.4f\n", ((double)num_inst/(double)cycle));
+   printf("IPC          = %.4f\n", (cycle ? (double)num_inst/cycle : 0.0));
    printf("\n---------------------------------------------------------------------------------------------------------------------------------------\n");
    // Branch Prediction Measurements
    BP.output(num_inst);

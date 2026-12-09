@@ -1,0 +1,21 @@
+flowchart TB
+    decode["Branch decode · idle engine"] --> walk["Branch lookahead"]
+    predictors["Tournament or core predictor<br/>TAGE-SC-L / RUNLTS"] -->|"direction with private lookahead history"| walk
+    path["BrTC · target table · path confidence"] --> walk
+    oracle["Trace oracle<br/>research configuration"] -. "direction and target in oracle mode" .-> walk
+    walk -->|"predicted block key"| calc["MHT lookup and address calculation"]
+    arf["ARF · youngest available integer write"] -->|"base value at lookup cycle"| calc
+    calc -->|"64-byte candidate block and load PC"| filter["Per-load confidence filter"]
+    filter -->|"allowed"| gates["Recent / queue duplicates and queue capacity"]
+    filter -->|"blocked"| retry["Shared retry phase"]
+    retry -->|"eligible"| gates
+    gates --> queue["Prefetch queue"] --> lanes["Issue in a free load/store slot"] --> l1["L1D"]
+    l1 -->|"L1D feedback"| filter
+    truth["Future trace loads<br/>accuracy diagnostics"] -.-> score["Compare generated address"]
+    calc -.-> score
+    classDef base fill:#e8eff4,stroke:#355067,color:#172936
+    classDef extra fill:#d9f2e5,stroke:#237054,stroke-width:2px,color:#102f21
+    classDef sim fill:#f6f0e5,stroke:#8a6842,stroke-dasharray:4 3,color:#382716
+    class decode,predictors,path,walk,calc,arf,filter,gates,queue,lanes,l1 base
+    class retry extra
+    class oracle,truth,score sim

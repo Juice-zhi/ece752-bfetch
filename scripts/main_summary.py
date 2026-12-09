@@ -10,6 +10,7 @@ It is left empty where the oracle gain is under MIN_ORACLE_GAIN, since the ratio
 """
 import csv
 import math
+from pathlib import Path
 import sys
 from collections import defaultdict
 from statistics import mean
@@ -21,9 +22,12 @@ MIN_ORACLE_GAIN = 0.05
 
 def load(path):
     runs = defaultdict(dict)
-    for r in csv.DictReader(open(path)):
-        if r['ipc']:
-            runs[(r['category'], r['trace'])][r['config']] = r
+    with open(path, newline="") as stream:
+        for r in csv.DictReader(stream):
+            cells = runs[(r['category'], r['trace'])]
+            if not r['ipc'] or r['config'] in cells:
+                raise ValueError(f"Missing IPC or repeated archive cell {r['category']}/{r['trace']}/{r['config']}")
+            cells[r['config']] = r
     return runs
 
 
@@ -42,12 +46,18 @@ def gmean(xs):
 
 def build_rows(round1, main, candidates):
     rows = []
+    with (Path(__file__).resolve().parents[1] / "cbp2025/reference_results_training_set.csv").open() as source:
+        roster = {(r["Workload"], r["Run"]): int(r["Instr"]) for r in csv.DictReader(source)}
+    if round1.keys() != roster.keys() or main.keys() != roster.keys():
+        raise ValueError("Historical control and treatment must both cover the training roster")
     for key in sorted(round1):
         cat, trace = key
         r1, mn = round1[key], main.get(key, {})
         if not {'nopf', 'stride', 'perfd'} <= r1.keys() or not set(PREDS) <= mn.keys():
-            continue
-        instr = num(r1['nopf']['instructions'])
+            raise ValueError(f"Missing archived configuration at {key}")
+        if any(int(r['instructions']) != roster[key] for r in (*r1.values(), *mn.values())):
+            raise ValueError(f"Wrong archived instruction count at {key}")
+        instr = roster[key]
         base = num(r1['nopf']['ipc'])
         row = {
             'category': cat,

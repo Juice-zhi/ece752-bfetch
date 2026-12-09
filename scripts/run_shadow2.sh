@@ -3,6 +3,10 @@
 # oracle path with register values from the lookahead start (shadow=1) and with the true values
 # written along the path (shadow=2). Same binary for both, on the focus set and the side-test traces.
 #   docker run --rm -v 'E:\ECE752-BFetch:/proj' cbp-dev bash /proj/scripts/run_shadow2.sh [jobs]
+# Historical recipe. The old restart/coverage scheme cannot certify new results.
+echo "Archived batch driver. Use remediation/campaign/README.md for fresh runs." >&2
+exit 64
+
 set -euo pipefail
 JOBS=${1:-16}
 export OUT=/proj/results/shadow

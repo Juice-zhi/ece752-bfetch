@@ -38,13 +38,44 @@ SCALARS = {
 }
 CACHE_FIELDS = (('accesses', 'acc'), ('misses', 'miss'), ('pf accesses', 'pf_acc'), ('pf misses', 'pf_miss'),
                 ('pf useful', 'pf_useful'), ('pf late', 'pf_late'), ('pf useless', 'pf_useless'), ('pf redundant', 'pf_redundant'))
+RETRY_FIELDS = (
+    'blocked candidates', 'opportunities', 'eligible', 'recent duplicates',
+    'queue duplicates', 'queue full', 'queued', 'issued', 'expired', 'LDST putbacks',
+    'useful', 'unused evictions', 'L1 redundant', 'memory requests', 'memory wait cycles',
+    'score increases', 'score decreases', 'blocked to allowed', 'allowed to blocked',
+    'recovered PCs', 'recovered PCs later allowed',
+)
 
 
 def parse(text):
+    # A legacy EOF appears before the statistics. The independent reader total and
+    # full-window table appear at the very end, after the other metric windows.
+    counts = re.findall(r'^instructions[ \t]*=[ \t]*(\d+)$', text, re.M)
+    reader = re.findall(r'^ Read (\d+) instrs[ \t]*$', text, re.M)
+    if len(counts) != 1 or reader != counts or not re.search(r'^ Read \d+ instrs[ \t]*\n?\Z', text, re.M):
+        raise ValueError('Expected one complete legacy report and matching final read count')
+    if len(re.findall(r'^(?:StorageSizeKiB = [0-9.]+ \(\d+ bits\))?EOF$', text, re.M)) != 1:
+        raise ValueError('Missing or repeated legacy EOF')
+    table = re.findall(r'^-+DIRECT CONDITIONAL BRANCH PREDICTION MEASUREMENTS \(Full Simulation[^\n]+\n'
+                       r'[^\n]+\n\s*(\d+)\s+(\d+)\s+([\d.]+)\s+', text, re.M)
     row = {}
     for key, pattern in SCALARS.items():
-        m = re.search(pattern, text, re.M)
-        row[key] = m.group(1) if m else ''
+        values = re.findall(pattern, text, re.M)
+        if len(values) > 1:
+            raise ValueError(f'Duplicate legacy scalar {key}')
+        row[key] = values[0] if values else ''
+    if table != [(row['instructions'], row['cycles'], row['ipc'])]:
+        raise ValueError('Inconsistent full simulation window')
+    if int(row['cycles']) <= 0 or f"{int(row['instructions']) / int(row['cycles']):.4f}" != row['ipc']:
+        raise ValueError('Inconsistent full simulation IPC')
+    # Archived binaries did not print the retry breakdown. Keep missing values
+    # empty so merging old and new logs cannot turn missing data into zeros.
+    retry_fields = re.findall(r'^Retry ([^:\n]+) :(\d+)$', text, re.M)
+    retry = dict(retry_fields)
+    if retry_fields and (len(retry) != len(retry_fields) or set(retry) != set(RETRY_FIELDS)):
+        raise ValueError('Incomplete, duplicate or unknown legacy retry counter')
+    for field in RETRY_FIELDS:
+        row['retry_' + field.lower().replace(' ', '_')] = retry.get(field, '')
     m = re.search(r'^CondDirect\s+(\d+)\s+(\d+)', text, re.M)
     row['cond_br'], row['cond_misp'] = m.groups() if m else ('', '')
     # Measurement sections look like "L1$:" followed by tab-indented "accesses   = N" lines.

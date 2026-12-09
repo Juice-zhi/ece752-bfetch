@@ -1,0 +1,16 @@
+digraph comparison {
+  graph [bgcolor="white", margin="0.12"];
+  node [shape=plain, fontname="DejaVu Sans", fontsize=12];
+  diagram [label=<
+    <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="1" CELLPADDING="8" BGCOLOR="#d4dbe3">
+      <TR><TD COLSPAN="3" ALIGN="LEFT" BGCOLOR="#22374a"><FONT COLOR="white" POINT-SIZE="16"><B>When two branch PCs select one local-history slot</B></FONT></TD></TR>
+      <TR><TD COLSPAN="3" ALIGN="LEFT" BGCOLOR="#f3f6fa">One walk, width 1. PCs 0x400 and 0x1400 both select LHT[256]. Initial local history = 0.</TD></TR>
+      <TR><TD BGCOLOR="#e5ebf1"><B>Model cycle</B></TD><TD BGCOLOR="#e5ebf1"><B>Original walk</B></TD><TD BGCOLOR="#e5ebf1"><B>Repaired walk</B></TD></TR>
+      <TR><TD BGCOLOR="white">100</TD><TD ALIGN="LEFT" BGCOLOR="white">0x400 reads 0, predicts T<BR ALIGN="LEFT"/>and writes 1 under PC 0x400.</TD><TD ALIGN="LEFT" BGCOLOR="white">0x400 reads 0, predicts T<BR ALIGN="LEFT"/>and writes 1 under slot 256.</TD></TR>
+      <TR><TD BGCOLOR="white">101</TD><TD ALIGN="LEFT" BGCOLOR="#fff0df">0x1400 misses that write.<BR ALIGN="LEFT"/>History 0 predicts T to 0x1700.</TD><TD ALIGN="LEFT" BGCOLOR="#e3f4ed">0x1400 sees the write to slot 256.<BR ALIGN="LEFT"/>History 1 predicts N to 0x1404.</TD></TR>
+      <TR><TD BGCOLOR="white">102</TD><TD COLSPAN="2" ALIGN="LEFT" BGCOLOR="white">First candidate in both runs: PC 1040, byte address 114688.</TD></TR>
+      <TR><TD BGCOLOR="white">103</TD><TD ALIGN="LEFT" BGCOLOR="#fff0df">Second load (PC 5136)<BR ALIGN="LEFT"/><B>Candidate address 376832.</B></TD><TD ALIGN="LEFT" BGCOLOR="#e3f4ed">Second load (PC 5136)<BR ALIGN="LEFT"/><B>Candidate address 327936.</B></TD></TR>
+      <TR><TD COLSPAN="3" ALIGN="LEFT" BGCOLOR="#f3f6fa">Architectural history and vote tables retain their pre-walk values in each run.</TD></TR>
+    </TABLE>
+  >];
+}

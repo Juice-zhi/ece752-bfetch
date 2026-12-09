@@ -1,0 +1,14 @@
+stateDiagram-v2
+    [*] --> Queued: eligible and admitted
+    Queued --> Queued: LDST putback
+    Queued --> Expired: deadline passed
+    Queued --> Lookup: issue
+    Lookup --> Redundant: earlier owner or resident
+    Lookup --> Pending: first owner of a miss
+    Pending --> Resident: untouched fill
+    Pending --> Feedback: first demand touch
+    Resident --> Feedback: first touch or unused eviction
+    Feedback --> Delivered: feedback phase
+    Redundant --> [*]
+    Delivered --> [*]
+    Expired --> [*]

@@ -1,0 +1,28 @@
+--- a/lib/uarchsim.cc
++++ b/lib/uarchsim.cc
+@@ -819,15 +819,24 @@
+    // accuracy is still reported. Under PERFECT_BRANCH_PRED the core simply ignores its mispredictions.
+    // (Skipping the call, as the original code did, crashes the bundled TAGE-SC-L at update time.)
+    // B-Fetch looks ahead when the branch decodes, before any predictor learns this branch's outcome.
++   // Idealized in-order delivery of branch truth at/after resolution.
++   // The walk snapshot uses only updates available by its modeled decode.
++   struct Result { uint64_t due; BranchRecord br; bool correct; };
++   static std::deque<Result> pending_training;
+    if (BFETCH_ENABLE && is_branch)
+    {
++      while (!pending_training.empty() && pending_training.front().due <= predict_cycle + DQ_LATENCY) {
++         const auto& r = pending_training.front();
++         bfetch.on_branch_fetch(r.br,r.correct);
++         pending_training.pop_front();
++      }
+       assert(brecs && !brecs->empty() && brecs->front().pc == inst->pc);
+       bfetch.on_branch_decode(*brecs, predict_cycle + DQ_LATENCY);
+    }
+    const bool predictor_mispred = BP.predict(seq_no, piece, inst->insn_class, inst->pc, inst->next_pc, predict_cycle);
+    if (BFETCH_ENABLE && is_branch)
+    {
+-      bfetch.on_branch_fetch(brecs->front(), !predictor_mispred);
++      pending_training.push_back({exec_cycle,brecs->front(),!predictor_mispred});
+       if (brecs->front().cond) {
+          bfetch.last_cond_pc=inst->pc;
+          bfetch.last_cond_resolve=exec_cycle;

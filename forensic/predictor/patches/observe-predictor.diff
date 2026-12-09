@@ -1,0 +1,148 @@
+--- a/lib/bfetch.h
++++ b/lib/bfetch.h
+@@ -5,6 +5,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <cstdlib>
+ #include <cstdint>
+ #include <cstdio>
+ #include <deque>
+@@ -168,9 +169,17 @@
+     // ---------------------------------------------------------------- core pipeline hooks
+ 
+     // A value produced by an instruction: becomes visible in the ARF at `ready`, its execute cycle.
++    // Diagnostic fields share host order only. Original victim/eligibility is retained in observe mode.
++    uint64_t last_cond_pc=0, last_cond_resolve=0, last_cond_fetch=0, last_cond_seq=0;
++    bool last_cond_dir=false;
++    mutable uint64_t n_hidden=0;
++    uint64_t n_early=0;
++    uint64_t probe_start=0, probe_found=0;
++
+     void record_write(uint64_t reg, uint64_t seq, uint64_t value, uint64_t ready)
+     {
+         if (reg >= 32) return;   // only integer registers form load addresses
++        all_writes[reg].push_back({seq, value, ready});
+         arf_head[reg] = (arf_head[reg] + 1) % ARF_DEPTH;
+         arf[reg][arf_head[reg]] = {seq, value, ready};
+         arf_count[reg] = std::min(arf_count[reg] + 1, ARF_DEPTH);
+@@ -423,6 +432,7 @@
+     std::array<std::array<uint8_t, FILTER_ENTRIES>, 3> filter;
+     uint64_t probe_phase = 0;   // number of blocked candidates since last eligibility
+ 
++    std::array<std::vector<RegWrite>,32> all_writes;
+     std::array<std::array<RegWrite, ARF_DEPTH>, 32> arf{};
+     std::array<int, 32> arf_head{}, arf_count{};
+ 
+@@ -550,6 +560,13 @@
+         for (int i = 0; i < arf_count[reg]; i++) {
+             const RegWrite &w = arf[reg][(arf_head[reg] - i + ARF_DEPTH) % ARF_DEPTH];
+             if (w.ready <= cycle) { value = w.value; return true; }
++        }
++        for (auto it=all_writes[reg].rbegin(); it!=all_writes[reg].rend(); ++it) {
++            if (it->ready > cycle) continue;
++            if (++n_hidden<=4) fprintf(stderr, "hidden reg=%lu ready=%lu query=%lu seq=%lu value=%lu younger=%td\n",
++                                     reg,it->ready,cycle,it->seq,it->value,it-all_writes[reg].rbegin());
++            if (std::getenv("FORENSIC_FULL_ARF")) {value=it->value; return true;}
++            break;
+         }
+         return false;
+     }
+@@ -642,6 +659,7 @@
+     void run_lookahead(const std::deque<BranchRecord> &recs, uint64_t start_cycle)
+     {
+         ++stat_lookaheads;
++        probe_start=start_cycle;
+         if (mode == LookaheadPredictor::Core || shadow) core->begin();
+         uint64_t la_ghist = ghist;
+         std::array<std::pair<uint64_t, uint16_t>, MAX_DEPTH_LIMIT> local_spec;   // speculative local histories
+@@ -681,7 +699,12 @@
+                 } else {
+                     dir = core->predict(pc);
+                 }
+-                if (mode != LookaheadPredictor::Oracle) p = confidence.probability(pc, la_ghist);
++                if (mode != LookaheadPredictor::Oracle) {
++                    if (depth==0 && last_cond_resolve>start_cycle && ++n_early<=4)
++                        fprintf(stderr, "early seq=%lu train_pc=%lx train_fetch=%lu resolve=%lu actual=%d query_pc=%lx decode=%lu hist=%lx p=%g\n",
++                                last_cond_seq,last_cond_pc,last_cond_fetch,last_cond_resolve,last_cond_dir,pc,start_cycle,la_ghist,confidence.probability(pc, la_ghist));
++                    p = confidence.probability(pc, la_ghist);
++                }
+                 if (truth) {
+                     ++stat_la_cond;
+                     stat_la_cond_correct += (dir == truth->taken);
+@@ -709,12 +732,16 @@
+             // Lookahead finds this block in cycle start + (depth - 1) / width, Register Lookup
+             // reads the ARF one cycle later, Prefetch Calculate produces addresses one cycle after that.
+             const uint64_t found_cycle = start_cycle + (depth - 1) / la_width;
++            probe_found=found_cycle;
+             generate(key, loop_cnt, found_cycle + 1, found_cycle + 2, truth ? &truth->loads : nullptr);
+ 
+             const BrTCEntry *e = brtc_lookup(key);
+             if (!e) { reason = StopBrTCMiss; break; }
+             if (cond) la_ghist = (la_ghist << 1) | dir;
+-            if (mode == LookaheadPredictor::Core || shadow) core->push(pc, cond, indirect, dir, target);
++            if (mode == LookaheadPredictor::Core || shadow) {
++                core->stamp(start_cycle,found_cycle,depth);
++                core->push(pc,cond,indirect,dir,target);
++            }
+             pc = e->next_pc;
+             cond = e->next_cond;
+             indirect = e->next_indirect;
+--- a/lib/core_lookahead.h
++++ b/lib/core_lookahead.h
+@@ -7,6 +7,7 @@
+ 
+ struct CoreLookahead
+ {
++    virtual void stamp(uint64_t, uint64_t, int) {}
+     virtual void begin() = 0;
+     virtual bool predict(uint64_t pc) = 0;
+     virtual void push(uint64_t pc, bool cond, bool indirect, bool taken, uint64_t target) = 0;
+--- a/cond_branch_predictor_interface.cc
++++ b/cond_branch_predictor_interface.cc
+@@ -27,12 +27,18 @@
+ {
+     cbp_hist_t hist;
+ public:
++    uint64_t start=0,found=0,changes=0; int depth=0;
++    void stamp(uint64_t s,uint64_t f,int d) override {start=s;found=f;depth=d;}
+     void begin() override { cbp2016_tage_sc_l.lookahead_begin(hist); }
+     bool predict(uint64_t pc) override { return cbp2016_tage_sc_l.lookahead_predict(pc, hist); }
+     void push(uint64_t pc, bool cond, bool indirect, bool taken, uint64_t target) override
+     {
+         const int br_type = cond ? 1 : (indirect ? 2 : 0);   // same mapping as spec_update below
++        const uint64_t before=Seed;
+         cbp2016_tage_sc_l.lookahead_push(pc, br_type, taken, target, hist);
++        if (Seed!=before && ++changes<=4)
++            fprintf(stderr,"rng pc=%lx start=%lu found=%lu depth=%d before=%lu after=%lu\n",pc,start,found,depth,before,Seed);
++        if (std::getenv("FORENSIC_RESTORE_SEED")) Seed=before;
+     }
+ };
+ 
+--- a/lib/uarchsim.cc
++++ b/lib/uarchsim.cc
+@@ -826,7 +826,16 @@
+    }
+    const bool predictor_mispred = BP.predict(seq_no, piece, inst->insn_class, inst->pc, inst->next_pc, predict_cycle);
+    if (BFETCH_ENABLE && is_branch)
++   {
+       bfetch.on_branch_fetch(brecs->front(), !predictor_mispred);
++      if (brecs->front().cond) {
++         bfetch.last_cond_pc=inst->pc;
++         bfetch.last_cond_resolve=exec_cycle;
++         bfetch.last_cond_fetch=predict_cycle;
++         bfetch.last_cond_seq=seq_no;
++         bfetch.last_cond_dir=brecs->front().taken;
++      }
++   }
+    if (predictor_mispred && !PERFECT_BRANCH_PRED)
+    {
+        br_mispred = true;
+@@ -986,6 +995,7 @@
+    printf("instructions = %lu\n", num_inst);
+    printf("cycles       = %lu\n", cycle);
+    printf("CycWP        = %lu\n", cycles_on_wrong_path);
++   fprintf(stderr,"hidden_reads=%lu early_conditional_walks=%lu\n",bfetch.n_hidden,bfetch.n_early);
+    printf("IPC          = %.4f\n", ((double)num_inst/(double)cycle));
+    printf("\n---------------------------------------------------------------------------------------------------------------------------------------\n");
+    // Branch Prediction Measurements
