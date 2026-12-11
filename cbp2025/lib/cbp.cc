@@ -88,6 +88,7 @@ void knobs(const std::string &text)
       else if (key == "filterinit") BFETCH_FILTER_INIT = decimal(key, value, 0, 7);
       else if (key == "filterthr") BFETCH_FILTER_THRESHOLD = decimal(key, value, 0, INT_MAX);
       else if (key == "shadow") BFETCH_SHADOW = decimal(key, value, 0, 2);
+      else if (key == "projected_reg") BFETCH_PROJECTED_REG = decimal(key, value, 0, 1);
       else if (key == "l1pflru") PF_FILL_LRU_L1 = decimal(key, value, 0, 1);
       else if (key == "llcpflru") PF_FILL_LRU_LLC = decimal(key, value, 0, 1);
       else invalid("B-Fetch knob", kv);
@@ -193,7 +194,7 @@ int parseargs(int argc, char **argv)
              "\t[optional: -B <oracle|tournament|core> to enable B-Fetch with that lookahead predictor]\n"
              "\t[optional: -C <threshold> B-Fetch path confidence threshold, default 0.75]\n"
              "\t[optional: -L <branches> B-Fetch maximum lookahead depth, default 32]\n"
-             "\t[optional: -K brtc=<n>,mht=<n>,width=<n>,filter=<0|1>,filterinit=<n>,filterthr=<n>,probe=<n>,shadow=<0|1|2>,l1pflru=<0|1>,llcpflru=<0|1>\n"
+             "\t[optional: -K brtc=<n>,mht=<n>,width=<n>,filter=<0|1>,filterinit=<n>,filterthr=<n>,probe=<n>,shadow=<0|1|2>,projected_reg=<0|1>,l1pflru=<0|1>,llcpflru=<0|1>\n"
              "\t           B-Fetch table sizes, lookahead branches per cycle, per-load filter and its initial counter value,\n"
              "\t           and whether prefetched blocks are inserted at LRU in the L1D and in the L2/L3]\n"
              // "\t[optional: -f <pipeline_fill_latency>]\n"

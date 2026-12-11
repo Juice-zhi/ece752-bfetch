@@ -331,13 +331,13 @@ public:
     }
 
     // An instruction commits: learn BrTC links and MHT offsets in program order.
-    void on_commit(uint64_t pc, const ExecuteInfo &ei)
+    void on_commit(uint64_t pc, const ExecuteInfo &ei, const std::array<uint64_t, 66> *arch_entry = nullptr, const std::array<bool, 66> *arch_valid = nullptr)
     {
         const InstClass cls = ei.dec_info.insn_class;
         if (cls == InstClass::loadInstClass && bb_valid && ei.mem_va.has_value() && !ei.dec_info.src_reg_info.empty()) {
             const uint64_t reg = ei.dec_info.src_reg_info[0];   // base register
             if (reg == ZERO_REG) learn_load(pc, reg, ei.mem_va.value(), 0);
-            else if (reg < 32 && bb_snap.valid[reg]) learn_load(pc, reg, ei.mem_va.value(), bb_snap.value[reg]);
+            else if (reg < 32 && bb_snap.valid[reg]) learn_load(pc, reg, ei.mem_va.value(), bb_snap.value[reg], (arch_entry && arch_valid && (*arch_valid)[reg]) ? std::optional<uint64_t>((*arch_entry)[reg]) : std::nullopt);
         }
         if (is_br(cls)) {
             const uint64_t target = ei.next_pc;
@@ -554,6 +554,8 @@ private:
         uint8_t reg = 0;
         uint64_t load_pc = 0;     // first load seen using this register in the block (indexes the filter)
         uint64_t offset = 0;       // address minus register value at the block's leading branch
+        uint64_t proj_offset = 0;
+        bool has_proj_offset = false;
         uint64_t loop_delta = 0;   // address change between consecutive executions of that load
         uint64_t last_ea = 0;
         uint8_t pos_patt = 0;     // further blocks touched by other loads off this register, +1..+5
@@ -700,7 +702,7 @@ private:
 
     // Offset = EA - RegVal (equation 1 of the paper), with RegVal the register's value at the
     // branch that led into the current block.
-    void learn_load(uint64_t load_pc, uint64_t reg, uint64_t ea, uint64_t reg_val)
+    void learn_load(uint64_t load_pc, uint64_t reg, uint64_t ea, uint64_t reg_val, std::optional<uint64_t> arch_reg_val = std::nullopt)
     {
         MHTEntry &m = mht[bb_key_cur % mht.size()];
         if (!m.valid || m.key != bb_key_cur) {
@@ -715,6 +717,8 @@ private:
                 r.loop_delta = ea - r.last_ea;
                 r.last_ea = ea;
                 r.offset = offset;
+                r.proj_offset = arch_reg_val ? (ea - *arch_reg_val) : offset;
+                r.has_proj_offset = true;
             } else {
                 const int64_t d = static_cast<int64_t>(ea >> 6) - static_cast<int64_t>((reg_val + r.offset) >> 6);
                 if (d >= 1 && d <= 5) r.pos_patt |= 1 << (d - 1);
@@ -734,6 +738,8 @@ private:
         slot->reg = static_cast<uint8_t>(reg);
         slot->load_pc = load_pc;
         slot->offset = offset;
+        slot->proj_offset = arch_reg_val ? (ea - *arch_reg_val) : offset;
+        slot->has_proj_offset = true;
         slot->last_ea = ea;
     }
 
@@ -814,9 +820,11 @@ private:
             uint64_t base;
             const auto projection = registers.bfetch && r.reg != ZERO_REG
                 ? registers.bfetch->lookup({walk_id, block_pc, depth, lookup_cycle, r.reg}) : std::nullopt;
+            const bool is_projected = projection && projection->origin == ProjectedRegisterOrigin::projection;
             if (projection) base = projection->value;
             else if (!read_arf(r.reg, lookup_cycle, base)) { ++stat_arf_unavailable; continue; }
-            const uint64_t addr = base + r.offset + static_cast<uint64_t>(loop_cnt) * r.loop_delta;
+            const uint64_t off = projection ? (r.has_proj_offset ? r.proj_offset : r.offset) : r.offset;
+            const uint64_t addr = base + off + (is_projected ? 0 : static_cast<uint64_t>(loop_cnt) * r.loop_delta);
             const uint64_t block = addr & ~63ull;
             if (truth) {   // compare with the real address of the same load in that block instance
                 const auto it = std::find_if(truth->begin(), truth->end(), [&r](const auto &l) { return l.first == r.load_pc; });
@@ -914,6 +922,8 @@ private:
             w.keys[w.depth - 1] = key;
             TruthView loads;
             if (truth) loads = TruthView(w.truth, &truth->loads);
+            if (registers.bfetch)
+                registers.bfetch->notify_walk_block(w.id, static_cast<uint64_t>(w.depth - 1), key);
             lookups.push_back({cycle + 1, key, loop_cnt, std::move(loads), unknown,
                                w.id, w.pc, static_cast<uint64_t>(w.depth - 1)});
 

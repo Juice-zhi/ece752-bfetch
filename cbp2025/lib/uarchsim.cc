@@ -68,7 +68,7 @@ uarchsim_t::uarchsim_t(bool campaign)
       mem_bw = std::make_unique<mem_bandwidth_t>(MEM_CYCLES_PER_BLOCK);
       L3.set_mem_bandwidth(mem_bw.get());
    }
-   if (BFETCH_ENABLE || campaign)
+   if (BFETCH_ENABLE || BFETCH_PROJECTED_REG || campaign)
    {
       BFetch::Config c;
       c.predictor = static_cast<LookaheadPredictor>(BFETCH_PRED);
@@ -84,6 +84,9 @@ uarchsim_t::uarchsim_t(bool campaign)
       c.probe_period = BFETCH_PROBE_PERIOD;
       c.shadow = BFETCH_SHADOW;
       c.training_policy = BFETCH_TRAINING_POLICY;
+      if (BFETCH_PROJECTED_REG) {
+         c.registers.bfetch = &projector;
+      }
       bfetch.configure(c, (BFETCH_PRED == 2 || BFETCH_SHADOW) ? get_core_lookahead() : nullptr);
    }
 }
@@ -417,6 +420,8 @@ void uarchsim_t::writeback()
          redirect.reset();
       }
       const auto &inst = op->inst;
+      if (inst.D.valid)
+         projector.record_write(inst.D.log_reg, op->seq, inst.D.value, cycle);
       if (BFETCH_ENABLE && inst.D.valid)
          bfetch.record_write(inst.D.log_reg, op->seq, inst.D.value, cycle);
    }
@@ -445,11 +450,34 @@ void uarchsim_t::retire()
       if (op == squash) squash.reset();
       observe("RETIRE", op->seq);
       notify_instr_commit(op->seq, op->piece, op->inst.pc, op->pred_taken, op->info, cycle);
+      const auto &i = op->inst;
       if (BFETCH_ENABLE) {
-         const auto &i = op->inst;
          if (is_br(i.insn_class) && bfetch.training_policy() == BFetchTrainingPolicy::Retirement)
             train_bfetch(op);
-         bfetch.on_commit(i.pc, op->info);
+         bfetch.on_commit(i.pc, op->info, &block_entry_values, &block_entry_valid);
+      }
+      if (i.D.valid && i.D.log_reg != RFZERO) {
+         committed_reg_values[i.D.log_reg] = i.D.value;
+         if (i.D.log_reg < 66)
+            committed_reg_valid[i.D.log_reg] = true;
+         block_modified_registers.insert(i.D.log_reg);
+      }
+      if (is_br(i.insn_class)) {
+         if (has_leading_branch) {
+            uint64_t blk_key = PerBlockDeltaProjector::make_block_key(leading_br_pc, leading_br_target);
+            for (uint64_t reg : block_modified_registers) {
+               if (block_entry_valid[reg]) {
+                  projector.on_block_commit(blk_key, reg, block_entry_values[reg], committed_reg_values[reg]);
+               }
+            }
+         }
+         has_leading_branch = true;
+         leading_br_pc = i.pc;
+         leading_br_target = i.next_pc;
+         projector.on_branch_retire(i.pc, i.next_pc, committed_reg_values, committed_reg_valid);
+         block_entry_values = committed_reg_values;
+         block_entry_valid = committed_reg_valid;
+         block_modified_registers.clear();
       }
       if (VP_ENABLE && !VP_PERFECT)
          updatePredictor(op->seq, op->info.mem_va.value_or(0xdeadbeef),
@@ -511,9 +539,15 @@ void uarchsim_t::next_cycle()
       decoding.pop_front();
       observe("DECODE", op->seq);
       notify_instr_decode(op->seq, op->piece, op->inst.pc, op->info.dec_info, cycle);
+      if (op->inst.D.valid && op->inst.D.log_reg != RFZERO)
+         projector.on_instr_decode(op->inst.D.log_reg, op->seq);
+      if (is_br(op->inst.insn_class))
+         projector.on_branch_decode_pre();
       if (op->trace_context) {
          bfetch.on_branch_decode(std::move(op->trace_context), cycle);
       }
+      if (is_br(op->inst.insn_class))
+         projector.on_branch_decode_post(op->inst.pc, op->pred_taken);
    }
    issue_demands();
    if (PREFETCHER_ENABLE) issue_prefetches(prefetcher, CacheAccess::Stride);

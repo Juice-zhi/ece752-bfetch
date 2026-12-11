@@ -65,6 +65,7 @@ uint64_t BFETCH_FILTER_THRESHOLD = 3;  // Table II
 uint64_t BFETCH_PROBE_PHASE = 0;
 uint64_t BFETCH_PROBE_PERIOD = 0;    // as in the paper: a blocked load stays blocked
 uint64_t BFETCH_SHADOW = 0;
+bool BFETCH_PROJECTED_REG = false;
 
 uint64_t IC_SIZE = (1 << 17);
 uint64_t IC_ASSOC = 8;
