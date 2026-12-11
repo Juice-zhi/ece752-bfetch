@@ -35,6 +35,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "value_predictor_interface.h"
 #include "stride_prefetcher.h"
 #include "bfetch.h"
+#include "projected_registers.h"
 #include "parameters.h"
 
 constexpr size_t RFSIZE = 66;
@@ -80,6 +81,14 @@ class uarchsim_t {
     cache_t IC;
     StridePrefetcher prefetcher;
     BFetch bfetch;
+    PerBlockDeltaProjector projector;
+    std::array<uint64_t, RFSIZE> committed_reg_values{};
+    std::array<uint64_t, RFSIZE> block_entry_values{};
+    std::array<bool, 66> committed_reg_valid{};
+    std::array<bool, 66> block_entry_valid{};
+    std::set<uint64_t> block_modified_registers;
+    bool has_leading_branch = false;
+    uint64_t leading_br_pc = 0, leading_br_target = 0;
     std::deque<BranchRecord> *brecs = nullptr;
     uint64_t cycle = 0, next_fetch = 0, num_fetched = 0, num_fetched_branch = 0;
     uint8_t next_piece = 0;
