@@ -1,0 +1,81 @@
+make: Entering directory '/proj/.worktrees/fix/cbp2025'
+make -C lib libcbp.a
+make[1]: Entering directory '/proj/.worktrees/fix/cbp2025/lib'
+make[1]: Leaving directory '/proj/.worktrees/fix/cbp2025/lib'
+make: Leaving directory '/proj/.worktrees/fix/cbp2025'
+1cef5c351c589dc7f1b347a24836999b4bbd06046246906a242635f66f594da8  cbp2025/cbp
+84 cases, 0 disagree with the cycle oracle
+delayed-older-demand expected {'cycles': 63, 'loads': 2, 'l1_misses': 1, 'issues': [[0, 10, 14], [2, 10, 63], [1, 14, 63]]} observed {'cycles': 63, 'loads': 2, 'l1_misses': 1}
+ordered-control expected {'cycles': 63, 'loads': 2, 'l1_misses': 1, 'issues': [[0, 10, 14], [1, 10, 63], [2, 14, 63]]} observed {'cycles': 63, 'loads': 2, 'l1_misses': 1}
+same-cycle-independent-fills expected {'cycles': 67, 'loads': 2, 'l1_misses': 2, 'issues': [[0, 10, 63], [1, 10, 63], [2, 63, 67]]} observed {'cycles': 67, 'loads': 2, 'l1_misses': 2}
+8 store forwarding and EOF timing cases pass
+ic 0 (0, 0, 11, 63, 11) shared L2 merges 0
+ic 1 (51, 102, 62, 102, 113) shared L2 merges 1
+load 0 cycles 38351 touch/data/pending 0 0 0
+load 64 cycles 35131 touch/data/pending 1 1 0
+store 0 cycles 10091 touch/data/pending 0 0 0
+store 64 cycles 10091 touch/data/pending 1 0 0
+sq 0 cycles 10248 touch/data/pending 0 0 0
+sq 64 cycles 10248 touch/data/pending 1 0 0
+store-eof 0 cycles 3671 touch/data/pending 0 0 0
+store-eof 64 cycles 3671 touch/data/pending 0 0 1
+store-eof-plus-load 0 cycles 3673 touch/data/pending 0 0 0
+store-eof-plus-load 64 cycles 3673 touch/data/pending 1 0 0
+elf_sha256 1cef5c351c589dc7f1b347a24836999b4bbd06046246906a242635f66f594da8
+trace_sha256 17 69529f8774b692a0dfd924199845cea10bc571ca4cb34129d6e3639f32acd641
+count 17 width 1 expected 27 actual 27
+count 17 width 3 expected 16 actual 16
+count 17 width 8 expected 13 actual 13
+count 17 width 16 expected 12 actual 12
+trace_sha256 771 b6f96719c0add9d2682c49b4b91130917f63ec2a5688e2baa830a8a410120165
+count 771 width 1 expected 781 actual 781
+count 771 width 3 expected 267 actual 267
+count 771 width 8 expected 107 actual 107
+count 771 width 16 expected 59 actual 59
+elf_sha256 1cef5c351c589dc7f1b347a24836999b4bbd06046246906a242635f66f594da8
+warm False incremental (direction misses, wrong-path cycles) not-taken (1, 11) taken-fallthrough (0, 0) taken-far (0, 0)
+warm True incremental (direction misses, wrong-path cycles) not-taken (0, 0) taken-fallthrough (1, 0) taken-far (1, 11)
+binary SHA256 1cef5c351c589dc7f1b347a24836999b4bbd06046246906a242635f66f594da8
+slow ALU sources (1, 65) cycles 138
+slow ALU sources (65, 1) cycles 138
+slow ALU sources (65, 65, 1) cycles 138
+slow ALU sources (65,) cycles 15
+load sources (1, 65) cycles 138
+load sources (65, 1) cycles 138
+load sources (65, 65, 1) cycles 138
+load sources (65,) cycles 17
+3 perfect-core allocator fills, identical reports, CycWP=0
+41 malformed, narrowing or inconsistent configurations rejected
+unlimited lanes/fetch, zero lookup latencies, depth 64, exact threshold, uint64 probe
+inactive IC permits a 32-byte L2; active IC rejects the same geometry
+empty and exact-multiple epochs, whole and last-half instruction/cycle sums
+missing trace and three truncated inputs rejected
+PASS rendered figure: load grants/requests, memory start, L1 fill and both completions
+PASS lifecycle {'issued': 4, 'useful': 2, 'unused evictions': 2, 'score increases': 2, 'score decreases': 1, 'blocked to allowed': 2, 'allowed to blocked': 1, 'recovered PCs': 1, 'recovered PCs later allowed': 1}
+PASS disabled {'blocked candidates': 128, 'opportunities': 0, 'eligible': 0, 'issued': 0}
+PASS duplicate {'opportunities': 6, 'eligible': 2, 'recent duplicates': 1, 'issued': 1}
+PASS replaced {'L1 redundant': 1, 'memory requests': 1}
+PASS saturated {'useful': 1, 'score increases': 0, 'blocked to allowed': 0}
+PASS zero_pc {'issued': 1, 'useful': 1, 'score increases': 1, 'blocked to allowed': 1}
+PASS memory_probe {'memory requests': 2, 'memory wait cycles': 10}
+PASS memory_ordinary {'memory requests': 0, 'memory wait cycles': 0}
+PASS pressure {'opportunities': 103, 'eligible': 103, 'queue duplicates': 1, 'queue full': 1, 'queued': 101, 'LDST putbacks': 1, 'expired': 1, 'issued': 100}
+PASS retry lifecycle, cadence, replacement and aliasing, queue and bandwidth
+PASS two fresh processes produced identical reports
+git shim: unsupported: rev-parse HEAD
+Traceback (most recent call last):
+  File "/proj/.worktrees/fix/tests/check_retry_cli.py", line 55, in <module>
+    main()
+  File "/proj/.worktrees/fix/tests/check_retry_cli.py", line 24, in main
+    "head": capture("git", "rev-parse", "HEAD"),
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/proj/.worktrees/fix/tests/check_retry_cli.py", line 16, in capture
+    return subprocess.check_output(argv, cwd=ROOT, text=True).strip()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.11/subprocess.py", line 466, in check_output
+    return run(*popenargs, stdout=PIPE, timeout=timeout, check=True,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.11/subprocess.py", line 571, in run
+    raise CalledProcessError(retcode, process.args,
+subprocess.CalledProcessError: Command '('git', 'rev-parse', 'HEAD')' returned non-zero exit status 1.
+exit 1
