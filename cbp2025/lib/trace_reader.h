@@ -771,10 +771,14 @@ struct TraceReader
                 unsigned first = first_piece[dest], lanes = first_piece[dest+1] - first;
                 unsigned offset = mInstr.mMemSize * dest / outputs;
                 unsigned width = mInstr.mMemSize * (dest+1) / outputs - offset;
-                if (width < lanes) trace_read_error();
+                if (width == 0) trace_read_error();
+                // A one-byte load can write both halves of a vector register, as in
+                // int_3, int_11, fp_3, fp_4 and media_1. Too few bytes to split, so every
+                // piece reads the whole share, which matches the CBP2025 reader here.
+                const bool narrow = width < lanes;
                 for (unsigned lane = 0; lane < lanes; ++lane) {
-                    pieces[first+lane].offset = offset + width * lane / lanes;
-                    pieces[first+lane].size = width * (lane+1) / lanes - width * lane / lanes;
+                    pieces[first+lane].offset = narrow ? offset : offset + width * lane / lanes;
+                    pieces[first+lane].size = narrow ? width : width * (lane+1) / lanes - width * lane / lanes;
                 }
             }
         }
