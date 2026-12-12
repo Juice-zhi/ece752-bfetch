@@ -1,0 +1,54 @@
+=== python3 tests/check_retry_cli.py
+PASS probe (exit 1)
+PASS probe= (exit 1)
+PASS probe=-1 (exit 1)
+PASS probe=7x (exit 1)
+PASS probe=18446744073709551616 (exit 1)
+PASS probe=18446744073709551615 (exit 0)
+=== OK: python3 tests/check_retry_cli.py
+=== python3 remediation/simulator/tests/check_scheduler.py
+Traceback (most recent call last):
+  File "/proj/.worktrees/fix/remediation/simulator/tests/check_scheduler.py", line 102, in <module>
+    main()
+  File "/proj/.worktrees/fix/remediation/simulator/tests/check_scheduler.py", line 62, in main
+    old = snapshot()
+          ^^^^^^^^^^
+  File "/proj/.worktrees/fix/remediation/simulator/tests/check_scheduler.py", line 23, in snapshot
+    return {name: run(["git", "show", f"{PIN}:{LIB}{name}"], cwd=ROOT,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/proj/.worktrees/fix/remediation/simulator/tests/check_scheduler.py", line 23, in <dictcomp>
+    return {name: run(["git", "show", f"{PIN}:{LIB}{name}"], cwd=ROOT,
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/proj/.worktrees/fix/remediation/simulator/tests/check_scheduler.py", line 19, in run
+    return subprocess.run(args, text=True, check=True, **kw)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.11/subprocess.py", line 571, in run
+    raise CalledProcessError(retcode, process.args,
+subprocess.CalledProcessError: Command '['git', 'show', '0449ce48fe5c93c5ebd7d3b100be069fb1fb34bb:cbp2025/lib/resource_schedule.h']' returned non-zero exit status 1.
+=== FAILED (1): python3 remediation/simulator/tests/check_scheduler.py
+=== python3 remediation/simulator/tests/check_cache.py
+g++ (Debian 12.2.0-14+deb12u1) 12.2.0
+Traceback (most recent call last):
+  File "/proj/.worktrees/fix/remediation/simulator/tests/check_cache.py", line 105, in <module>
+    main()
+  File "/proj/.worktrees/fix/remediation/simulator/tests/check_cache.py", line 49, in main
+    blob = run(["git", "show", f"{BASE}:cbp2025/lib/{file}"], check=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/proj/.worktrees/fix/remediation/simulator/tests/check_cache.py", line 18, in run
+    return subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.11/subprocess.py", line 571, in run
+    raise CalledProcessError(retcode, process.args,
+subprocess.CalledProcessError: Command '['git', 'show', '0449ce48fe5c93c5ebd7d3b100be069fb1fb34bb:cbp2025/lib/cache.h']' returned non-zero exit status 1.
+=== FAILED (1): python3 remediation/simulator/tests/check_cache.py
+=== python3 remediation/simulator/tests/check_cache_cutoff.py
+submitted (1, 0, 0, 0, 0)
+allocated (0, 1, 0, 0, 0)
+filled (0, 0, 1, 0, 0)
+first-touch (0, 0, 0, 1, 1)
+mixed (0, 0, 0, 2, 3)
+delivered (0, 0, 0, 0, 0)
+PASS all terminal categories; normal-owner negative feedback buffered separately from probes
+=== OK: python3 remediation/simulator/tests/check_cache_cutoff.py
+=== python3 remediation/simulator/tests/components.py
+g++ (Debian 12.2.0-14+deb12u1) 12.2.0

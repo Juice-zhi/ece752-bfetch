@@ -1,0 +1,99 @@
+=== python3 remediation/simulator/tests/check_scheduler.py (19:50:43)
+g++ (Debian 12.2.0-14+deb12u1) 12.2.0
+original 0449ce48fe5c93c5ebd7d3b100be069fb1fb34bb
+resource_schedule.h corrected_sha256 7286b3399381469ba1f642481854149e24b1691a2c2d1e33c24053a209e2da2d
+resource_schedule.cc corrected_sha256 13050e5b3936edd2fc3f1759415687c42a5911bef903d12a73abda4ff14061ef
+fixed binary_sha256 9ac1a8e0a25e9813212f273dbb95e797d3e33101185cb65796c6e42cc68c06b0
+fixed growth exit=0
+growth PASS
+fixed aliases exit=0
+aliases PASS
+fixed arbitration exit=0
+arbitration PASS
+fixed limits exit=0
+limits PASS
+fixed differential exit=0
+three seeds x four widths x 24000 operations = 288000 comparisons
+differential PASS
+fixed-asan-ubsan binary_sha256 712cca53444d481fed08c3d3e1421806e39dd1cbcd53dc9f7494b821d8ad2e1a
+fixed-asan-ubsan growth exit=0
+growth PASS
+fixed-asan-ubsan aliases exit=0
+aliases PASS
+fixed-asan-ubsan arbitration exit=0
+arbitration PASS
+fixed-asan-ubsan limits exit=0
+limits PASS
+fixed-asan-ubsan differential exit=0
+three seeds x four widths x 24000 operations = 288000 comparisons
+differential PASS
+audit-oracle-fixed binary_sha256 faf5294322fed036dedc2fbf3708395d32762785b3c76d2d4c0472af9cf7b542
+audit-oracle-fixed seed752 exit=0
+seed 752 operations 80000, query mismatches 0, reserve mismatches 0, first mismatch operation 0
+audit-oracle-old binary_sha256 a8f512ab1d6470c2fe7c56fc45c38d19ac1d175ddda20f175399715dc97bf477
+audit-oracle-old seed752 exit=1
+seed 752 operations 80000, query mismatches 14462, reserve mismatches 34891, first mismatch operation 2400
+old binary_sha256 0fa658f44cce20773af0ea3ca0f45b52d830c279cd1b0a831843a0bef5210244
+old growth exit=1
+growth FAIL full after growth got 256, expected 18446744073709551615
+old aliases exit=1
+aliases FAIL distinct free cycle 256 got 18446744073709551615, expected 256
+old arbitration exit=0
+arbitration PASS
+old-modulo-only binary_sha256 a09ce57356c1cd6c280b0e096a0c6e0d653bb9d5d24577d9be69d39ded883649
+old-modulo-only growth exit=1
+growth FAIL full after growth got 256, expected 18446744073709551615
+old-modulo-only aliases exit=0
+aliases PASS
+old-remap-only binary_sha256 15e9e1a5d3d368b241397754f7b7cffe6ae86c05eddf730ec23e2050b5f1e552
+old-remap-only growth exit=0
+growth PASS
+old-remap-only aliases exit=1
+aliases FAIL distinct free cycle 256 got 18446744073709551615, expected 256
+consuming-query binary_sha256 5d9e163173bf5679cb665b4d79ee5f5a4aebdc79c7f321d2dc24c9dea6a3e1bd
+consuming-query arbitration exit=1
+arbitration FAIL repeated query got 8, expected 7
+inclusive-expiry binary_sha256 413170f8e029360bea60a9a3620262617ca28c658adf7b34625d594a60cd69f0
+inclusive-expiry aliases exit=1
+aliases FAIL live cycle at base got 256, expected 18446744073709551615
+inclusive-expiry arbitration exit=1
+arbitration FAIL base is still live got 7, expected 18446744073709551615
+all expected controls and mutations detected
+=== OK: python3 remediation/simulator/tests/check_scheduler.py
+=== python3 remediation/simulator/tests/check_cache.py (19:50:57)
+g++ (Debian 12.2.0-14+deb12u1) 12.2.0
+BASE 0449ce48fe5c93c5ebd7d3b100be069fb1fb34bb
+PASS first request owns shared tag in both source orders, late use once
+PASS LRU insertion evicts only valid probe despite an empty way; MRU control retains both
+host-order demand@100 issue@5: demand done 251, redundant probe
+cycle-order issue@5 demand@100: demand done 156, useful probe
+PASS demand@10 resolves host-installed probe@90
+PASS redundant probe's LRU promotion flips a different owner's eventual feedback
+PASS independent L1 probe feedback on a merged, ordinary-origin LLC transfer
+PASS -W20 permits memory starts at cycles 19 and 20 (adjacent buckets)
+corrected standalone executable SHA256 7c44c5c934a00d6d159ba2163da2d42031cb368f1b31d7819ed9d8edb4ba2173
+issue=5 lookup=6 demand=100 touch=101 fill=response=156 reverse-submit=0
+issue=5 lookup=6 demand=100 touch=101 fill=response=156 reverse-submit=1
+shared LLC: I lookup=2 LLC=3 D lookup=4 LLC=5 both fills=13 demand tag=16
+PASS 64 seeds x 2 insertion policies x 512 requests; timestamp, owner, source, latency and replacement witnesses
+PASS logged/unlogged directed timelines: byte-identical stdout
+PASS ASan UBSan LeakSanitizer
+KILLED host-order events mutation: /proj/.worktrees/fix/remediation/simulator/tests/cache_events.cc:33: void {anonymous}::order(): Assertion `l1.untouched_probes(false) == 1 && !l1.is_resident(A)' failed.
+KILLED pending BFetch ownership theft mutation: /proj/.worktrees/fix/remediation/simulator/tests/cache_events.cc:124: void {anonymous}::sources(): Assertion `l1.counts().probe_redundant == 1 && l1.take_pf_feedback().empty()' failed.
+KILLED LRU before invalid mutation: /proj/.worktrees/fix/remediation/simulator/tests/cache_events.cc:70: void {anonymous}::replacement(): Assertion `l1.is_resident(A) && l1.is_resident(B) && !l1.is_resident(C)' failed.
+KILLED ignore LRU insertion mutation: /proj/.worktrees/fix/remediation/simulator/tests/cache_events.cc:74: void {anonymous}::replacement(): Assertion `f[0].pc == (insert_lru ? owner + 4 : owner)' failed.
+KILLED install future tag mutation: /proj/.worktrees/fix/remediation/simulator/tests/cache_events.cc:33: void {anonymous}::order(): Assertion `l1.untouched_probes(false) == 1 && !l1.is_resident(A)' failed.
+KILLED shallow lookup before lower hit mutation: /proj/.worktrees/fix/remediation/simulator/tests/cache_events.cc:155: void {anonymous}::simultaneous(): Assertion `upper.counts().probe_data_timely == 1 && upper.counts().pf_late == 0' failed.
+KILLED train SQ as cache-data mutation: /proj/.worktrees/fix/remediation/simulator/tests/cache_events.cc:112: void {anonymous}::sources(): Assertion `c.probe_data_late == (source == K::Load)' failed.
+KILLED discard probe provenance mutation: /proj/.worktrees/fix/remediation/simulator/tests/cache_events.cc:37: void {anonymous}::order(): Assertion `f.size() == 1 && f[0].useful && f[0].probe && f[0].pc == owner' failed.
+=== OK: python3 remediation/simulator/tests/check_cache.py
+=== python3 remediation/simulator/tests/components.py (19:52:05)
+g++ (Debian 12.2.0-14+deb12u1) 12.2.0
+correct ELF 0d2d4b70a2a48b9a99f8237078865f963c90305aee2469654f7327fb9abed87f exit 0
+648 operand placement/timestamp cases
+130 MHT learning to issued address cases, seed 752, full 64-bit domain
+ARF pending boundary, reversed completion order, later writer and zero register
+A guard ELF d861371e96baafa05cba67dd5e56f7a7cc50c37729563468fade2af46710eaac exit -6
+component: /proj/.worktrees/fix/remediation/simulator/tests/operand_address.cc:42: void operand_cases(): Assertion `actual == expected' failed.
+signed multiply ELF 5397af32e86fee957c26676870da993f8c15bafedce477f716c47170ce6a8c7d exit 1
+/tmp/tmpjk0yvb_w/cbp2025/lib/bfetch.h:827:99: runtime error: signed integer overflow: 2 * 4611686018427387904 cannot be represented in type 'long int'

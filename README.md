@@ -1,6 +1,6 @@
 # ECE/CS 752 project: B-Fetch with modern branch predictors
 
-The integrated-correctness branch combines chronological CPU and cache timing, predictor isolation and manifest-driven campaigns. The commands, logs and performance numbers below describe the historical project. New experiments require a pinned plan and verification of the exact executable. [Integration record](remediation/integration/) · [Shared simulator](remediation/simulator/README.md) · [Campaign guide](remediation/campaign/README.md)
+The integrated-correctness branch combines chronological CPU and cache timing, predictor isolation and manifest-driven campaigns. Sections marked historical describe the project on the original simulator. New experiments require a pinned plan and verification of the exact executable. [Integration record](remediation/integration/) · [Shared simulator](remediation/simulator/README.md) · [Campaign guide](remediation/campaign/README.md)
 
 ## Layout
 
@@ -19,16 +19,40 @@ The integrated-correctness branch combines chronological CPU and cache timing, p
 
 For the tested native build, sample regression, resource measurements, and UW deployment pilot, see the [development guide](docs/development.md).
 
-The simulator needs Linux, g++, make and zlib. On Windows we build and run it in Docker.
+The simulator needs Linux, g++, make, pkg-config, zlib and OpenSSL's libcrypto. On Windows we build and run it in Docker. `cbp` uses TAGE-SC-L as the core predictor and `cbp_runlts` uses RUNLTS.
 
 ```bash
 docker build -t cbp-dev docker/
-docker run --rm -v "$PWD:/proj" -w /proj/cbp2025 cbp-dev bash -c 'make clean && make -j8'
+docker run --rm -v "$PWD:/proj" -w /proj/cbp2025 cbp-dev bash -c 'make clean && make -j8 cbp cbp_runlts'
 ```
 
 From Git Bash on Windows, set `MSYS_NO_PATHCONV=1` and pass a Windows path to `-v`, for example `-v 'E:\ECE752-BFetch:/proj'`.
 
 `make` does not relink `cbp` when only files in `lib/` change, so use `make clean && make` or delete `cbp` first.
+
+## Main experiment on the corrected simulator
+
+`scripts/run_corrected.sh` repeats the main experiment on the corrected simulator: no prefetching, and B-Fetch driven by the oracle, the tournament predictor, TAGE-SC-L and RUNLTS, on all 105 traces with the v5 B-Fetch settings. It runs `bin/cbp_corrected` and `bin/cbp_runlts_corrected`, copies of `cbp2025/cbp` and `cbp2025/cbp_runlts`. [corrected_study.md](docs/corrected_study.md) lists the fixes this needed, the setup, the checks and every number.
+
+```bash
+docker run --rm -v "$PWD:/proj" cbp-dev bash /proj/scripts/run_corrected.sh 28
+python scripts/corrected_summary.py results/corrected
+```
+
+With oracle memory disambiguation, which CBP2025 documents:
+
+- The oracle gains 3.69% geomean, against 0.81% in v5, and at least 5% on 9 traces instead of 5. Most of the rise comes from infra_8, infra_5 and int_22, which gain 298%, 156% and 95%. Without them the oracle gains 0.81%.
+- The tournament predictor, TAGE-SC-L and RUNLTS keep 71%, 70% and 73% of the oracle's geomean gain, against 67%, 69% and 75% in v5. On the 9 focus traces they keep 59%, 51% and 52% on average, with 95% intervals about 45 points wide. RUNLTS beats TAGE-SC-L by 0.11% geomean, with an interval of -0.01% to 0.26%. A better predictor does not make B-Fetch measurably better here.
+- No configuration slows any trace by more than 1%.
+
+With the simulator's default `conservative` disambiguation the core is far slower, 0.44 of the IPC on geomean. The oracle gains 5.27%, TAGE-SC-L and RUNLTS keep 79% and 82% of that, and they still cannot be told apart.
+
+Other configurations, with oracle disambiguation:
+
+- A perfect data cache gains 37.95%, the same as in the historical model.
+- The stride prefetcher gains 2.25% against 5.82% historically, so B-Fetch now beats it on geomean. The three large traces cause the swap.
+- Letting one blocked candidate in 64 through the filter adds about 1.1% geomean, but 15 to 25 traces end up more than 1% slower than without prefetching.
+- The register projection from pull request 2 adds about 0.3% geomean, and no trace ends up more than 1% slower than without prefetching.
 
 ## Our changes to the simulator
 

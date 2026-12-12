@@ -1,0 +1,241 @@
+5000000 instrs 
+10000000 instrs 
+15000000 instrs 
+20000000 instrs 
+EOF
+EPOCH_SIZE_INSTS = 1000000
+WINDOW_SIZE = 1024
+FETCH_WIDTH = 16
+FETCH_NUM_BRANCH = 16
+FETCH_STOP_AT_INDIRECT = 1
+FETCH_STOP_AT_TAKEN = 1
+FETCH_MODEL_ICACHE = 1
+PERFECT_BRANCH_PRED = 1
+PERFECT_INDIRECT_PRED = 1
+PIPELINE_FILL_LATENCY = 10
+NUM_LDST_LANES = 8
+NUM_ALU_LANES = 16
+MEMORY HIERARCHY CONFIGURATION---------------------
+STRIDE Prefetcher = 0
+BFETCH = 1
+Prefetch fills inserted at LRU: L1D no, L2/L3 no
+PERFECT_CACHE = 0
+WRITE_ALLOCATE = 1
+Within-pipeline factors:
+	AGEN latency = 1 cycle
+MEMORY_DISAMBIGUATION = conservative
+Loads issued with an unresolved older store = 0
+	SQ: forward available older buffered bytes at AGEN, return one cycle later.
+	Store write-allocate at AGEN; release after retirement and allocation in store order.
+Terminal buffered stores = 33
+I$: 128 KB, 8-way set-assoc., 64B block size
+L1$: 128 KB, 8-way set-assoc., 64B block size, 3-cycle search latency
+L2$: 4 MB, 8-way set-assoc., 64B block size, 12-cycle search latency
+L3$: 32 MB, 16-way set-assoc., 128B block size, 50-cycle search latency
+Main Memory: 150-cycle fixed search time
+Main Memory bandwidth: unlimited
+---------------------------STORE QUEUE MEASUREMENTS (Full Simulation i.e. Counts Not Reset When Warmup Ends)---------------------------
+Number of loads: 5438485
+Number of loads that miss in SQ: 5306510 (97.57%)
+Number of PFs issued to the memory system 117576
+---------------------------------------------------------------------------------------------------------------------------------------
+------------------------MEMORY HIERARCHY MEASUREMENTS (Full Simulation i.e. Counts Not Reset When Warmup Ends)-------------------------
+I$:
+	accesses   = 25497699
+	misses     = 4492
+	miss ratio = 0.02%
+	pf accesses   = 0
+	pf misses     = 0
+	pf miss ratio = 0.00%
+	avg demand latency = 0.02
+	demand responses = 25497699
+	demand pending merges = 0
+	pf pending merges = 0
+	pending fills = 0
+	pending lookups = 0
+L1$:
+	accesses   = 7675616
+	misses     = 24750
+	miss ratio = 0.32%
+	pf accesses   = 117576
+	pf misses     = 14149
+	pf miss ratio = 12.03%
+	avg demand latency = 3.77
+	demand responses = 7675616
+	demand pending merges = 44665
+	pf pending merges = 121
+	pending fills = 0
+	pending lookups = 1
+	pf useful     = 2116
+	pf late       = 42
+	pf useless    = 11940
+	pf redundant  = 103427
+	pf first touch load / forwarded / store = 1872 / 0 / 244
+	pf first cache-data response timely / late = 2086 / 23
+Retry L1 redundant :0
+Retry L1 first load touch :0
+Retry L1 first forwarded touch :0
+Retry L1 first store touch :0
+Retry L1 first timely data response :0
+Retry L1 first late data response :0
+Retry L1 unresolved resident :0
+Retry L1 unresolved pending :0
+Retry L1 unresolved lookup :0
+Retry L1 undelivered feedback :0
+	undelivered B-Fetch feedback = 0
+L2$:
+	accesses   = 29242
+	misses     = 15208
+	miss ratio = 52.01%
+	pf accesses   = 14149
+	pf misses     = 11411
+	pf miss ratio = 80.65%
+	avg demand latency = 83.83
+	demand responses = 29242
+	demand pending merges = 0
+	pf pending merges = 0
+	pending fills = 0
+	pending lookups = 0
+L3$:
+	accesses   = 15208
+	misses     = 8277
+	miss ratio = 54.43%
+	pf accesses   = 11411
+	pf misses     = 8299
+	pf miss ratio = 72.73%
+	avg demand latency = 138.12
+	demand responses = 15208
+	demand pending merges = 887
+	pf pending merges = 1394
+	pending fills = 0
+	pending lookups = 0
+Retry memory requests :0
+Retry memory wait cycles :0
+---------------------------------------------------------------------------------------------------------------------------------------
+----------------------------------------------Prefetcher (Full Simulation i.e. No Warmup)----------------------------------------------
+Num Trainings :0
+Num Prefetches generated :0
+Num Prefetches issued :0
+Num Prefetches filtered by PF queue :0
+Stride queue full rejections :0
+Stride queue occupancy at measurement end :0
+Num untimely prefetches dropped from PF queue :0
+Num prefetches not issued LDST contention :0
+Num prefetches not issued stride 0 :0
+---------------------------------------------------------------------------------------------------------------------------------------
+-----------------------------------------------B-Fetch (Full Simulation i.e. No Warmup)------------------------------------------------
+BFETCH_LOOKAHEAD_PREDICTOR = oracle
+BFETCH_CONF_THRESHOLD = 0.75
+BFETCH_MAX_DEPTH = 32
+BFETCH_BRTC_ENTRIES = 4096
+BFETCH_MHT_ENTRIES = 2048
+BFETCH_LOOKAHEAD_WIDTH = 4
+BFETCH_PER_LOAD_FILTER = 1
+BFETCH_FILTER_INIT = 2
+BFETCH_FILTER_THRESHOLD = 3
+BFETCH_PROBE_PERIOD = 0
+Lookaheads started :772399
+Branches skipped while engine busy :732251
+Avg lookahead depth :17.985
+Avg on-path depth :17.985
+Lookahead stop, max depth :309631
+Lookahead stop, confidence :0
+Lookahead stop, BrTC miss :462656
+Lookahead stop, no target :0
+Lookahead stop, off true path (oracle) :112
+Lookahead cond predictions checked :10303506
+Lookahead cond predictions correct :10303506
+Lookahead cond at depth 0-0 : 533419 checked, 533419 correct
+Lookahead cond at depth 1-1 : 494252 checked, 494252 correct
+Lookahead cond at depth 2-2 : 464233 checked, 464233 correct
+Lookahead cond at depth 3-3 : 435093 checked, 435093 correct
+Lookahead cond at depth 4-7 : 1537885 checked, 1537885 correct
+Lookahead cond at depth 8-15 : 2601549 checked, 2601549 correct
+Lookahead cond at depth 16-31 : 4237075 checked, 4237075 correct
+Lookahead cond at depth 32-64 : 0 checked, 0 correct
+Blocks visited on true path :13891943
+Blocks visited off true path :0
+Blocks without trace truth :0
+MHT misses :5065801
+Register values not yet available :0
+B-Fetch walk active at measurement end :0
+B-Fetch block lookups pending at measurement end :0
+B-Fetch candidates pending at measurement end :0
+B-Fetch queue occupancy at measurement end :0
+Retry queue occupancy at measurement end :0
+Candidates without trace truth :0
+Prefetch candidates :19376411
+Candidates on true path :19376411
+Candidates on true path with correct address :8793221
+Primary candidates on true path whose load executes in that block :16282921
+  same block as that load's real address :7227409
+  within 4 blocks of it :9206660
+Candidates off true path :0
+Candidates filtered by per-load filter :14560678
+Candidates let through as filter probes :0
+Candidates dropped, recently prefetched :4698157
+Candidates dropped, already queued :0
+Candidates dropped, queue full :0
+Prefetches queued :117576
+Prefetches issued :117576
+Prefetches dropped, too old :0
+Prefetches delayed by LDST contention :4371
+Retry blocked candidates :14560678
+Retry opportunities :0
+Retry eligible :0
+Retry recent duplicates :0
+Retry queue duplicates :0
+Retry queue full :0
+Retry queued :0
+Retry issued :0
+Retry expired :0
+Retry LDST putbacks :0
+Retry useful :0
+Retry unused evictions :0
+Retry score increases :0
+Retry score decreases :0
+Retry blocked to allowed :0
+Retry allowed to blocked :0
+Retry recovered PCs :0
+Retry recovered PCs later allowed :0
+Tournament cond branches :1052168
+Tournament cond correct :868839
+---------------------------------------------------------------------------------------------------------------------------------------
+
+-------------------------------ILP LIMIT STUDY (Full Simulation i.e. Counts Not Reset When Warmup Ends)--------------------------------
+instructions = 20000048
+cycles       = 14021955
+CycWP        = 0
+IPC          = 1.4263
+
+---------------------------------------------------------------------------------------------------------------------------------------
+
+-----------------------------------------------BRANCH PREDICTION MEASUREMENTS (Full Simulation i.e. Counts Not Reset When Warmup Ends)----------------------------------------------
+Type                   NumBr     MispBr        mr     mpki
+CondDirect          1052168      86489   8.2201%   4.3244
+JumpDirect           207022          0   0.0000%   0.0000
+JumpIndirect          74067          0   0.0000%   0.0000
+JumpReturn           171393          0   0.0000%   0.0000
+Not control        23993049          0   0.0000%   0.0000
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+-------------------------------------DIRECT CONDITIONAL BRANCH PREDICTION MEASUREMENTS (Last 10M instructions)-------------------------------------
+       Instr       Cycles      IPC      NumBr     MispBr BrPerCyc MispBrPerCyc        MR     MPKI      CycWP   CycWPAvg   CycWPPKI
+    10000048      7221130   1.3848     496668      37072   0.0688       0.0051   7.4641%   3.7072          0     0.0000     0.0000
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+-------------------------------------DIRECT CONDITIONAL BRANCH PREDICTION MEASUREMENTS (Last 25M instructions)-------------------------------------
+       Instr       Cycles      IPC      NumBr     MispBr BrPerCyc MispBrPerCyc        MR     MPKI      CycWP   CycWPAvg   CycWPPKI
+    20000048     14021955   1.4263    1052168      86489   0.0750       0.0062   8.2201%   4.3244          0     0.0000     0.0000
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+-------------------------------------DIRECT CONDITIONAL BRANCH PREDICTION MEASUREMENTS (50 Perc instructions)-------------------------------------
+       Instr       Cycles      IPC      NumBr     MispBr BrPerCyc MispBrPerCyc        MR     MPKI      CycWP   CycWPAvg   CycWPPKI
+    10000048      7221130   1.3848     496668      37072   0.0688       0.0051   7.4641%   3.7072          0     0.0000     0.0000
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+-------------------------------------DIRECT CONDITIONAL BRANCH PREDICTION MEASUREMENTS (Full Simulation i.e. Counts Not Reset When Warmup Ends)-------------------------------------
+       Instr       Cycles      IPC      NumBr     MispBr BrPerCyc MispBrPerCyc        MR     MPKI      CycWP   CycWPAvg   CycWPPKI
+    20000048     14021955   1.4263    1052168      86489   0.0750       0.0062   8.2201%   4.3244          0     0.0000     0.0000
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Read 20000048 instrs 

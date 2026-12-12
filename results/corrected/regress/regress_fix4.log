@@ -1,0 +1,87 @@
+=== python3 remediation/simulator/tests/components.py (attempt 1, 19:59:13)
+g++ (Debian 12.2.0-14+deb12u1) 12.2.0
+correct ELF 0e28c62a063775f534e3ba38a0095099b8be6ccdae0988c916664a9683239317 exit 0
+648 operand placement/timestamp cases
+130 MHT learning to issued address cases, seed 752, full 64-bit domain
+ARF pending boundary, reversed completion order, later writer and zero register
+A guard ELF fe5551ef6cff6430908d2e8548bac608d2853a7eb69e97fc848692d9a3d68a8e exit -6
+component: /proj/.worktrees/fix/remediation/simulator/tests/operand_address.cc:42: void operand_cases(): Assertion `actual == expected' failed.
+signed multiply ELF b4051f91dccbe9a1f97709a66a4bc4ac6870fbef3aa47812248fbb2ded698b0e exit 1
+/tmp/tmpnooq9exn/cbp2025/lib/bfetch.h:827:99: runtime error: signed integer overflow: 2 * 4611686018427387904 cannot be represented in type 'long int'
+=== FAILED (124): python3 remediation/simulator/tests/components.py attempt 1
+=== python3 remediation/simulator/tests/components.py (attempt 2, 20:04:02)
+g++ (Debian 12.2.0-14+deb12u1) 12.2.0
+correct ELF e5527929498bb10e98ca7d44afd6c2287a3f5c3c83c9cbe23a2ca80e7ca5752b exit 0
+648 operand placement/timestamp cases
+130 MHT learning to issued address cases, seed 752, full 64-bit domain
+ARF pending boundary, reversed completion order, later writer and zero register
+A guard ELF 49e8b8c6c46f1991b31ef3408564ea37b535a11dd571ae43a4e9ea7ee5bddac8 exit -6
+component: /proj/.worktrees/fix/remediation/simulator/tests/operand_address.cc:42: void operand_cases(): Assertion `actual == expected' failed.
+signed multiply ELF 0a20900c1d58025ae20698b4ff49832af233a26fc13eaa3c49311e894ebcacb4 exit 1
+/tmp/tmpkfsqd1_0/cbp2025/lib/bfetch.h:827:99: runtime error: signed integer overflow: 2 * 4611686018427387904 cannot be represented in type 'long int'
+=== FAILED (124): python3 remediation/simulator/tests/components.py attempt 2
+=== python3 remediation/simulator/tests/components.py (attempt 3, 20:08:51)
+g++ (Debian 12.2.0-14+deb12u1) 12.2.0
+correct ELF b72fb3b00e8427bdfea2132da7ebd04ee7bb602afd0972a9a99fc73124b19d64 exit 0
+648 operand placement/timestamp cases
+130 MHT learning to issued address cases, seed 752, full 64-bit domain
+ARF pending boundary, reversed completion order, later writer and zero register
+A guard ELF 6a299c3921e5123457ecf212c459f450e23f98e4216f6336b459880af127d45a exit -6
+component: /proj/.worktrees/fix/remediation/simulator/tests/operand_address.cc:42: void operand_cases(): Assertion `actual == expected' failed.
+=== FAILED (124): python3 remediation/simulator/tests/components.py attempt 3
+=== python3 remediation/simulator/tests/check_bfetch_pipeline.py --mutations (attempt 1, 20:13:40)
+g++ (Debian 12.2.0-14+deb12u1) 12.2.0
+Seeded calendar covers 179544 cycles, finite age, cancellation and FIFO issue
+bfetch.h sha256=d4cc3b2bb504f2fe70172d24a0768ce7719db13716f52ab5227644daca38d22d
+stride_prefetcher.h sha256=757be8ab7f4d4fd28c622661556fc304acc09283b998d30042da022c811b8590
+bfetch_pipeline.cc sha256=cd86f3f15ae22512e2181717e6b702aa6f2b41e97ec303a2bddf7950f1e389dc
+flags: -std=c++17 -O0 -g0 -fno-access-control; clean run adds -fsanitize=address,undefined -fno-sanitize-recover=all
+two in-flight dynamic instances score fetch-time tournament, PaCo and indirect target samples
+staged lookup on cycle 11, owner=0 and block=0 retained through MHT replacement; positive@12 opens gate@12, positive@13 leaves earlier query blocked
+walk target learned between groups; width=1/2, full/altered/truncated trace annotations pass
+grant@12 deadline=44 putback@44 expire@45 identical address reissues@47
+audit triple-alias PCs: three alternating crossings each way, one distinct direct recovery
+stride RPT sentinel PC trains correctly, putback cancels issue, bounded FIFO full and expiry pass
+calendar seed=191 N=0 cycles=29924 choices=11235 blocked=7392 queued=1743 issued=1276 expired=461 terminal=6
+calendar seed=191 N=1 cycles=29924 choices=11235 blocked=7392 queued=4833 issued=3556 expired=1272 terminal=5
+calendar seed=191 N=64 cycles=29924 choices=11235 blocked=7392 queued=1831 issued=1346 expired=479 terminal=6
+calendar seed=2025 N=0 cycles=29924 choices=11167 blocked=7587 queued=1707 issued=1248 expired=454 terminal=5
+calendar seed=2025 N=1 cycles=29924 choices=11167 blocked=7587 queued=4830 issued=3585 expired=1239 terminal=6
+calendar seed=2025 N=64 cycles=29924 choices=11167 blocked=7587 queued=1796 issued=1304 expired=487 terminal=5
+detected score-younger-state: FAIL line 63 bf.stat_tournament_cond == 2 && bf.stat_tournament_correct == 0
+detected admit-during-lookup: FAIL line 90 bf.next_event_cycle() == 12 && bf.stat_candidates == 0 && bf.candidates.size() == 1
+detected erase-pc-zero: FAIL line 95 bf.issue(p, 12) && p.address == 0 && p.pc == 0 && !p.probe
+detected retain-canceled-duplicate: FAIL line 186 bf.issue(p, 47) && p.probe && p.address == 0x1000
+detected walk-past-width: FAIL line 150 walk(false, false, 1) == expected
+=== OK: python3 remediation/simulator/tests/check_bfetch_pipeline.py --mutations
+=== bash remediation/simulator/tests/check_resolved_history.sh (attempt 1, 20:14:53)
+checkpoint
+bda8aea368f90376cd201cbf36fb46b1da0736aa3606f3779c72c64c24d704a1
+adjacent older_index=8 younger_index=28 iterations=2,1 prediction_checkpoints=1
+interleaved older_index=8 younger_index=28 iterations=1,2 prediction_checkpoints=2
+interleaved exit=1
+corrected
+67a79974f9ee07166090add5d9f82bac7e7ff9c3f425bd98c0ce7568bbd08076
+adjacent older_index=8 younger_index=28 iterations=2,1 prediction_checkpoints=1
+interleaved older_index=8 younger_index=28 iterations=2,1 prediction_checkpoints=2
+interleaved exit=0
+=== OK: bash remediation/simulator/tests/check_resolved_history.sh
+=== g++ -std=c++17 -O2 -fno-access-control -Icbp2025 -Icbp2025/lib remediation/simulator/tests/bfetch_policy.cc -o /tmp/policy (attempt 1, 20:14:57)
+=== OK: g++ -std=c++17 -O2 -fno-access-control -Icbp2025 -Icbp2025/lib remediation/simulator/tests/bfetch_policy.cc -o /tmp/policy
+=== /tmp/policy (attempt 1, 20:15:09)
+exhaustive nonzero-PC feedback cases=45056
+period=0 blocked_A=2048 blocked_B=2048 grants_A=0 grants_B=0
+period=1 blocked_A=2048 blocked_B=2048 grants_A=2048 grants_B=2048
+period=2 blocked_A=2048 blocked_B=2048 grants_A=0 grants_B=2048
+period=3 blocked_A=2048 blocked_B=2048 grants_A=683 grants_B=682
+period=7 blocked_A=2048 blocked_B=2048 grants_A=293 grants_B=292
+period=16 blocked_A=2048 blocked_B=2048 grants_A=0 grants_B=256
+period=64 blocked_A=2048 blocked_B=2048 grants_A=0 grants_B=64
+period=127 blocked_A=2048 blocked_B=2048 grants_A=16 grants_B=16
+period=3 near unsigned rollover eligibility=10010
+maximum-interval terminal comparison eligibility=0100
+=== OK: /tmp/policy
+=== python3 remediation/simulator/verification/check_records.py (attempt 1, 20:15:09)
+PASS both source/ELF identities, four historical full reports, 84 fresh reports, complete cohort, repeats, conservation, heap controls, origins, sanitized equivalence, interventions and CSV.
+=== OK: python3 remediation/simulator/verification/check_records.py
+=== done (20:15:11)

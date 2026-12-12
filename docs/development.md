@@ -4,6 +4,19 @@ For new collection and current campus transport commands, use the [campaign engi
 
 Run the build and sample checks from the repository root. The checked-in CBP2025 integer and floating-point samples exercise the trace reader, pipeline, and predictors. They provide small architectural regression cases. They do not establish accuracy or speedup across the 105 training traces, or agreement with physical hardware. All measurements here used the bundled traces. No synthetic inputs or external corpus are required.
 
+## Current build
+
+The corrected simulator links OpenSSL's libcrypto, so a build needs `pkg-config` and `libssl-dev` on top of the packages listed below. `docker/Dockerfile` installs them. From the repository root, build the image and both simulators:
+
+```bash
+docker build -t cbp-dev docker
+docker run --rm -v "$PWD:/proj" -w /proj/cbp2025 cbp-dev make -j8 cbp cbp_runlts
+```
+
+`cbp_runlts` links RUNLTS from `cbp2025/predictors/runlts/`. Earlier revisions lacked that directory because the ignore rule meant for the downloaded release also matched it. `scripts/run_corrected.sh` runs the study on the corrected simulator, and `scripts/corrected_summary.py` summarizes it. The sample references in `scripts/check_sample_regression.py` and in the tables below come from the historical simulator. Its parser rejects the extra retry counters that the corrected simulator prints, so that script fails on the current build.
+
+`remediation/simulator/regress.sh` needs git, which the image lacks. Under WSL2 the ASan builds in `components.py` can also hang, because GCC 12's ASan allocator can collide with a randomized PIE executable. [corrected_study.md](corrected_study.md#checks) describes how we ran the suite around both.
+
 ## Native build
 
 The reference checkout was `1700180f864a2bc9a36183a3c2252bf6605d7f79` on Debian 13 (trixie), Linux 6.18.57, x86-64. The native Makefiles select C++17 and `-O3`, build the library with zlib support, and link `cbp` against `libcbp.a` and `libz`. spdlog and fmt are vendored.
