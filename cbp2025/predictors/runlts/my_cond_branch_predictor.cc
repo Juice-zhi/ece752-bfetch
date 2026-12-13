@@ -1290,6 +1290,11 @@ public:
     void lookahead_push(UINT64 PC, int brtype, bool taken, UINT64 nextPC) { HistoryUpdate(PC, brtype, taken, taken, nextPC, la_hist); }
     // Shadow mode 2 of B-Fetch: a register value as it will be when a later branch is predicted.
     void lookahead_set_reg(UINT64 reg, UINT64 value) { if (reg <= 64) la_hist.register_values.at(reg) = make_reg_digest(reg, value); }
+    // Projected RBias inputs: a register written along the path whose value cannot be projected
+    // becomes unavailable, as one whose decoded producer has not executed.
+    void lookahead_clear_reg(UINT64 reg) { if (reg <= 64) la_hist.register_values.at(reg) = -1; }
+    UINT64 lookahead_reg(UINT64 reg) const { return reg <= 64 ? la_hist.register_values.at(reg) : -1; }
+    bool trusts_register(UINT64 PC, UINT64 reg) const { return reg <= 64 && WR.get(PC, reg) >= 0; }
 
     void HistoryUpdate(UINT64 PC, int brtype, bool pred_taken, bool taken, UINT64 nextPC, cbp_hist_t& hist)
     {
@@ -1700,6 +1705,9 @@ void CBP2025_RUNLTS::lookahead_begin() { p_impl->lookahead_begin(); }
 bool CBP2025_RUNLTS::lookahead_predict(u64 PC) { return p_impl->lookahead_predict(PC); }
 void CBP2025_RUNLTS::lookahead_push(u64 PC, int brtype, bool taken, u64 nextPC) { p_impl->lookahead_push(PC, brtype, taken, nextPC); }
 void CBP2025_RUNLTS::lookahead_set_reg(u64 reg, u64 value) { p_impl->lookahead_set_reg(reg, value); }
+void CBP2025_RUNLTS::lookahead_clear_reg(u64 reg) { p_impl->lookahead_clear_reg(reg); }
+u64 CBP2025_RUNLTS::lookahead_reg(u64 reg) const { return p_impl->lookahead_reg(reg); }
+bool CBP2025_RUNLTS::trusts_register(u64 pc, u64 reg) const { return p_impl->trusts_register(pc, reg); }
 u64 CBP2025_RUNLTS::seed() const { return nRUNLTS::Seed; }
 
 #endif

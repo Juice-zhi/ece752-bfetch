@@ -86,6 +86,7 @@ extern uint64_t BFETCH_PROBE_PERIOD;    // one blocked candidate in this many st
 extern uint64_t BFETCH_SHADOW;          // oracle lookahead also scores the core predictor: 1 with register
                                         // values from the lookahead start, 2 with true values along the path
 extern bool BFETCH_PROJECTED_REG;
+extern bool BFETCH_PROJECTED_RBIAS;
 
 extern uint64_t IC_SIZE;
 extern uint64_t IC_ASSOC;

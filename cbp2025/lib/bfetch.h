@@ -21,6 +21,15 @@
 #include "core_lookahead.h"
 #include "predictor_policy.h"
 
+// A register write between two branches of the trace, for shadow scoring only.
+struct RegisterWrite
+{
+    uint64_t reg;
+    uint64_t value;
+    bool loaded;   // a load since the last branch wrote the value or one it was computed from
+    RegisterWrite(uint64_t reg, uint64_t value, bool loaded = false) : reg(reg), value(value), loaded(loaded) {}
+};
+
 // A branch in the dynamic stream. The simulator keeps the branch being simulated and the
 // branches after it, read ahead from the trace, so the oracle can follow the true path and
 // every lookahead can be checked against it.
@@ -32,7 +41,7 @@ struct BranchRecord
     bool cond = false;
     bool indirect = false;
     std::vector<std::pair<uint64_t, uint64_t>> loads;   // (pc, address) of the loads between this branch and the next
-    std::vector<std::pair<uint64_t, uint64_t>> writes;  // (register, value) written from this branch up to the next, shadow mode 2 only
+    std::vector<RegisterWrite> writes;                  // written from this branch up to the next
 };
 
 enum class LookaheadPredictor : uint8_t { Oracle = 0, Tournament = 1, Core = 2 };
@@ -185,7 +194,8 @@ public:
             (c.predictor != LookaheadPredictor::Oracle && c.predictor != LookaheadPredictor::Tournament &&
              c.predictor != LookaheadPredictor::Core) ||
             ((c.predictor == LookaheadPredictor::Core || c.shadow) && !core_lookahead) ||
-            (c.shadow && c.predictor != LookaheadPredictor::Oracle))
+            (c.shadow && c.predictor != LookaheadPredictor::Oracle) ||
+            (c.registers.rbias && c.predictor != LookaheadPredictor::Core && c.shadow != 1))
             throw std::invalid_argument("invalid B-Fetch configuration");
         if ((c.probe_period == 0 && c.probe_phase != 0) ||
             (c.probe_period != 0 && c.probe_phase >= c.probe_period))
@@ -472,6 +482,9 @@ public:
         printf("BFETCH_FILTER_INIT = %d\n", filter_init);
         printf("BFETCH_FILTER_THRESHOLD = %d\n", filter_threshold);
         printf("BFETCH_PROBE_PERIOD = %lu\n", probe_period);
+        // Printed only when on, so that logs with both off match earlier builds.
+        if (registers.bfetch) printf("BFETCH_PROJECTED_REG = 1\n");
+        if (registers.rbias) printf("BFETCH_PROJECTED_RBIAS = 1\n");
         printf("Lookaheads started :%lu\n", stat_lookaheads);
         printf("Branches skipped while engine busy :%lu\n", stat_engine_busy);
         printf("Avg lookahead depth :%.3f\n", stat_depth_sum / la);
@@ -488,11 +501,21 @@ public:
                 printf("Lookahead cond at depth %d-%d : %lu checked, %lu correct\n", lo[b], hi[b], n, c);
             }
             if (shadow) {
-                printf("Shadow register values : %s\n", shadow_fresh ? "true values along the path" : "from the lookahead start");
+                printf("Shadow register values : %s\n", shadow_fresh ? "true values along the path" :
+                       registers.rbias ? "projected along the path" : "from the lookahead start");
                 for (int b = 0; b < 8; b++) {
                     uint64_t n = 0, c = 0;
                     for (int d = lo[b]; d <= hi[b]; d++) { n += stat_shadow_d[d]; c += stat_shadow_correct_d[d]; }
                     printf("Shadow core predictor at depth %d-%d : %lu checked, %lu correct\n", lo[b], hi[b], n, c);
+                }
+                if (registers.rbias) {
+                    const char *uses[] = {"", ", trusted by RBias"}, *kinds[] = {"computed", "loaded"};
+                    for (int use = 0; use < 2; use++)
+                        for (int loaded = 0; loaded < 2; loaded++) {
+                            const auto &s = stat_projection[use][loaded];
+                            printf("Path writes, %s%s : %lu, %lu projected, %lu right\n",
+                                   kinds[loaded], uses[use], s.written, s.projected, s.right);
+                        }
                 }
             }
         }
@@ -644,6 +667,12 @@ private:
     // Shadow mode: the core predictor's read-only predictions along the oracle's true path.
     bool shadow = false, shadow_fresh = false;
     std::array<uint64_t, MAX_DEPTH_LIMIT + 1> stat_shadow_d{}, stat_shadow_correct_d{};
+    // Shadow mode with projected RBias registers: the registers each crossed block wrote, how
+    // many had a projected value at the next branch and how many of those were right, for
+    // computed and loaded values. The second set counts only the registers that the core
+    // predictor trusts, at conditional branches.
+    struct ProjectionScore { uint64_t written = 0, projected = 0, right = 0; };
+    std::array<std::array<ProjectionScore, 2>, 2> stat_projection{};
     uint64_t stat_unknown_blocks = 0, stat_unknown_candidates = 0;
     uint64_t stat_mht_miss = 0, stat_arf_unavailable = 0, stat_candidates = 0, stat_onpath_candidates = 0;
     uint64_t stat_onpath_correct = 0, stat_offpath_candidates = 0, stat_filtered = 0, stat_probes = 0;
@@ -864,6 +893,25 @@ private:
         engine_free_cycle = cycle + 1;
     }
 
+    // Compares the last value the crossed block wrote to each register with the value projected
+    // for the branch after it. Only counts, so nothing the engine does depends on it.
+    void score_projections(const Walk &w, const std::vector<RegisterWrite> &writes, uint64_t cycle)
+    {
+        RegisterSet seen;
+        for (auto write = writes.rbegin(); write != writes.rend(); ++write) {
+            const uint64_t reg = write->reg;
+            if (reg > 64 || seen[reg]) continue;   // the flags are register 64
+            seen.set(reg);
+            const auto value = registers.rbias->lookup({w.id, w.pc, static_cast<uint64_t>(w.depth), cycle, reg});
+            for (int use = 0; use < (w.cond && core->trusts_register(w.pc, reg) ? 2 : 1); use++) {
+                auto &s = stat_projection[use][write->loaded];
+                ++s.written;
+                s.projected += value.has_value();
+                s.right += value && value->value == write->value;
+            }
+        }
+    }
+
     void advance_walk(uint64_t cycle)
     {
         auto &w = *walk;
@@ -873,10 +921,11 @@ private:
             if (truth && truth->pc != w.pc) { w.on_path = false; truth = nullptr; }   // the BrTC led off the true path
             if (mode == LookaheadPredictor::Oracle && !truth) { finish_walk(StopOffPath, cycle); return; }
             if (shadow_fresh && w.depth > 0)   // writes of the block the lookahead just crossed
-                for (const auto &write : recs[w.depth - 1].writes) core->set_observer_reg(write.first, write.second);
+                for (const auto &write : recs[w.depth - 1].writes) core->set_observer_reg(write.reg, write.value);
 
             if (mode == LookaheadPredictor::Core || shadow)
                 core->register_inputs(registers.rbias, w.id, w.pc, w.depth, cycle);
+            if (shadow && registers.rbias && w.depth > 0) score_projections(w, recs[w.depth - 1].writes, cycle);
             bool dir = true;
             double p = 1.0;
             if (w.cond) {
@@ -924,6 +973,8 @@ private:
             if (truth) loads = TruthView(w.truth, &truth->loads);
             if (registers.bfetch)
                 registers.bfetch->notify_walk_block(w.id, static_cast<uint64_t>(w.depth - 1), key);
+            if (registers.rbias && registers.rbias != registers.bfetch)
+                registers.rbias->notify_walk_block(w.id, static_cast<uint64_t>(w.depth - 1), key);
             lookups.push_back({cycle + 1, key, loop_cnt, std::move(loads), unknown,
                                w.id, w.pc, static_cast<uint64_t>(w.depth - 1)});
 
