@@ -46,6 +46,8 @@ Both consumers may borrow the same read-only provider. Walk IDs are local to a B
 
 Cross these switches first on a fixed bundled pair using one build. Record hardware read/write traffic, fallback and stale/unavailable counts, source age, branch misses, queue outcomes and paired cycles. Oracle direction and oracle future-register overrides are separate diagnostics. The realization API has no input for future truth. Score oracle register freshness only in a disposable private observer and require unchanged real candidates, predictor state, issue stream and cycles. The present checks exercise the value interface's availability guard and independently disabled consumers. A concrete producer, trained transformation and validated adapter remain work for the dedicated task.
 
+**Update, December 12, 2026.** Pull request 2 added the producer and the address consumer, and `-K projected_rbias` now connects the RUNLTS consumer. The three projected arms ran on all 105 traces with one build. The baseline is `bf_runlts` of the corrected study, which the same build reproduces on four traces. [rbias_projection.md](../../docs/rbias_projection.md) has the branch misses by depth, the share of reads without a value, the age of the values the core holds, and the speed. Queue outcomes are in the logs under `results/rbias`. Projector write traffic and the age of each projected value are not recorded. [Test](tests/projected_rbias.cc)
+
 ```bash
 g++ -std=c++17 -Wall -Wextra -Werror -pedantic -Icbp2025/lib \
     remediation/integration/tests/projected_registers.cc -o /tmp/test-projected-registers

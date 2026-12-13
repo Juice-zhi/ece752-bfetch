@@ -13,9 +13,18 @@ docker build -t cbp-dev docker
 docker run --rm -v "$PWD:/proj" -w /proj/cbp2025 cbp-dev make -j8 cbp cbp_runlts
 ```
 
-`cbp_runlts` links RUNLTS from `cbp2025/predictors/runlts/`. Earlier revisions lacked that directory because the ignore rule meant for the downloaded release also matched it. `scripts/run_corrected.sh` runs the study on the corrected simulator, and `scripts/corrected_summary.py` summarizes it. The sample references in `scripts/check_sample_regression.py` and in the tables below come from the historical simulator. Its parser rejects the extra retry counters that the corrected simulator prints, so that script fails on the current build.
+`cbp_runlts` links RUNLTS from `cbp2025/predictors/runlts/`. Earlier revisions lacked that directory because the ignore rule meant for the downloaded release also matched it. `scripts/run_corrected.sh` runs the study on the corrected simulator, and `scripts/corrected_summary.py` summarizes it. `scripts/run_rbias.sh` and `scripts/rbias_summary.py` do the same for RUNLTS with projected register values. The sample references in `scripts/check_sample_regression.py` and in the tables below come from the historical simulator. Its parser rejects the extra retry counters that the corrected simulator prints, so that script fails on the current build.
 
-`remediation/simulator/regress.sh` needs git, which the image lacks. Under WSL2 the ASan builds in `components.py` can also hang, because GCC 12's ASan allocator can collide with a randomized PIE executable. [corrected_study.md](corrected_study.md#checks) describes how we ran the suite around both.
+The test of RUNLTS's register projection links the real predictor. Plain and sanitizer builds both pass, the second with leak detection off because RUNLTS never frees its history buffers:
+
+```bash
+src=(remediation/integration/tests/projected_rbias.cc cbp2025/predictors/runlts/my_cond_branch_predictor.cc)
+g++ -std=c++17 -O1 -g1 -Icbp2025 -Icbp2025/lib "${src[@]}" -o /tmp/projected-rbias && /tmp/projected-rbias
+g++ -std=c++17 -O1 -g1 -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all -Icbp2025 -Icbp2025/lib "${src[@]}" -o /tmp/projected-rbias-asan
+ASAN_OPTIONS=detect_leaks=0 /tmp/projected-rbias-asan
+```
+
+`remediation/simulator/regress.sh` needs git, which the image lacks. Under WSL2 the ASan builds in `components.py` can also hang, because GCC 12's ASan allocator can collide with a randomized PIE executable. [corrected_study.md](corrected_study.md#checks) describes both problems. `results/rbias/regress/run.sh` runs the same steps inside the image with a workaround for each, and its header gives the command.
 
 ## Native build
 

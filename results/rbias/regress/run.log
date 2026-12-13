@@ -1,0 +1,291 @@
+8d8bb1d315d7d02c7f54585572aa09ddce9f7e21548836920e553a5b7bf62132  cbp2025/cbp
+=== python3 remediation/simulator/tests/core_timeline.py cbp2025/cbp
+84 cases, 0 disagree with the cycle oracle
+delayed-older-demand expected {'cycles': 63, 'loads': 2, 'l1_misses': 1, 'issues': [[0, 10, 14], [2, 10, 63], [1, 14, 63]]} observed {'cycles': 63, 'loads': 2, 'l1_misses': 1}
+ordered-control expected {'cycles': 63, 'loads': 2, 'l1_misses': 1, 'issues': [[0, 10, 14], [1, 10, 63], [2, 14, 63]]} observed {'cycles': 63, 'loads': 2, 'l1_misses': 1}
+same-cycle-independent-fills expected {'cycles': 67, 'loads': 2, 'l1_misses': 2, 'issues': [[0, 10, 63], [1, 10, 63], [2, 63, 67]]} observed {'cycles': 67, 'loads': 2, 'l1_misses': 2}
+=== OK
+=== python3 remediation/simulator/tests/store_timeline.py cbp2025/cbp
+8 store forwarding and EOF timing cases pass
+=== OK
+=== python3 remediation/simulator/tests/ic_hierarchy.py cbp2025/cbp
+ic 0 (0, 0, 11, 63, 11) shared L2 merges 0
+ic 1 (51, 102, 62, 102, 113) shared L2 merges 1
+=== OK
+=== python3 remediation/simulator/tests/touch_sources.py cbp2025/cbp
+load 0 cycles 38351 touch/data/pending 0 0 0
+load 64 cycles 35131 touch/data/pending 1 1 0
+store 0 cycles 10091 touch/data/pending 0 0 0
+store 64 cycles 10091 touch/data/pending 1 0 0
+sq 0 cycles 10248 touch/data/pending 0 0 0
+sq 64 cycles 10248 touch/data/pending 1 0 0
+store-eof 0 cycles 3671 touch/data/pending 0 0 0
+store-eof 64 cycles 3671 touch/data/pending 0 0 1
+store-eof-plus-load 0 cycles 3673 touch/data/pending 0 0 0
+store-eof-plus-load 64 cycles 3673 touch/data/pending 1 0 0
+=== OK
+=== python3 remediation/simulator/tests/lane_throughput.py cbp2025/cbp
+elf_sha256 8d8bb1d315d7d02c7f54585572aa09ddce9f7e21548836920e553a5b7bf62132
+trace_sha256 17 69529f8774b692a0dfd924199845cea10bc571ca4cb34129d6e3639f32acd641
+count 17 width 1 expected 27 actual 27
+count 17 width 3 expected 16 actual 16
+count 17 width 8 expected 13 actual 13
+count 17 width 16 expected 12 actual 12
+trace_sha256 771 b6f96719c0add9d2682c49b4b91130917f63ec2a5688e2baa830a8a410120165
+count 771 width 1 expected 781 actual 781
+count 771 width 3 expected 267 actual 267
+count 771 width 8 expected 107 actual 107
+count 771 width 16 expected 59 actual 59
+=== OK
+=== python3 remediation/simulator/tests/branch_direction.py cbp2025/cbp
+elf_sha256 8d8bb1d315d7d02c7f54585572aa09ddce9f7e21548836920e553a5b7bf62132
+warm False incremental (direction misses, wrong-path cycles) not-taken (1, 11) taken-fallthrough (0, 0) taken-far (0, 0)
+warm True incremental (direction misses, wrong-path cycles) not-taken (0, 0) taken-fallthrough (1, 0) taken-far (1, 11)
+=== OK
+=== python3 remediation/simulator/tests/shared.py cbp2025/cbp
+binary SHA256 8d8bb1d315d7d02c7f54585572aa09ddce9f7e21548836920e553a5b7bf62132
+slow ALU sources (1, 65) cycles 138
+slow ALU sources (65, 1) cycles 138
+slow ALU sources (65, 65, 1) cycles 138
+slow ALU sources (65,) cycles 15
+load sources (1, 65) cycles 138
+load sources (65, 1) cycles 138
+load sources (65, 65, 1) cycles 138
+load sources (65,) cycles 17
+3 perfect-core allocator fills, identical reports, CycWP=0
+41 malformed, narrowing or inconsistent configurations rejected
+unlimited lanes/fetch, zero lookup latencies, depth 64, exact threshold, uint64 probe
+inactive IC permits a 32-byte L2; active IC rejects the same geometry
+empty and exact-multiple epochs, whole and last-half instruction/cycle sums
+missing trace and three truncated inputs rejected
+=== OK
+=== python3 remediation/simulator/tests/check_cache_figure.py cbp2025/cbp
+PASS rendered figure: load grants/requests, memory start, L1 fill and both completions
+=== OK
+=== python3 tests/check_retry.py
+PASS lifecycle {'issued': 4, 'useful': 2, 'unused evictions': 2, 'score increases': 2, 'score decreases': 1, 'blocked to allowed': 2, 'allowed to blocked': 1, 'recovered PCs': 1, 'recovered PCs later allowed': 1}
+PASS disabled {'blocked candidates': 128, 'opportunities': 0, 'eligible': 0, 'issued': 0}
+PASS duplicate {'opportunities': 6, 'eligible': 2, 'recent duplicates': 1, 'issued': 1}
+PASS replaced {'L1 redundant': 1, 'memory requests': 1}
+PASS saturated {'useful': 1, 'score increases': 0, 'blocked to allowed': 0}
+PASS zero_pc {'issued': 1, 'useful': 1, 'score increases': 1, 'blocked to allowed': 1}
+PASS memory_probe {'memory requests': 2, 'memory wait cycles': 10}
+PASS memory_ordinary {'memory requests': 0, 'memory wait cycles': 0}
+PASS pressure {'opportunities': 103, 'eligible': 103, 'queue duplicates': 1, 'queue full': 1, 'queued': 101, 'LDST putbacks': 1, 'expired': 1, 'issued': 100}
+PASS retry lifecycle, cadence, replacement and aliasing, queue and bandwidth
+PASS two fresh processes produced identical reports
+=== OK
+=== python3 tests/check_retry_cli.py
+PASS probe (exit 1)
+PASS probe= (exit 1)
+PASS probe=-1 (exit 1)
+PASS probe=7x (exit 1)
+PASS probe=18446744073709551616 (exit 1)
+PASS probe=18446744073709551615 (exit 0)
+=== OK
+=== python3 remediation/simulator/tests/check_scheduler.py
+g++ (Debian 12.2.0-14+deb12u1) 12.2.0
+original 0449ce48fe5c93c5ebd7d3b100be069fb1fb34bb
+resource_schedule.h corrected_sha256 7286b3399381469ba1f642481854149e24b1691a2c2d1e33c24053a209e2da2d
+resource_schedule.cc corrected_sha256 13050e5b3936edd2fc3f1759415687c42a5911bef903d12a73abda4ff14061ef
+fixed binary_sha256 7dcee667d1eca97afd7f845ccb3e04bd4c7686a67f2a3c18985a5aa454c311cb
+fixed growth exit=0
+growth PASS
+fixed aliases exit=0
+aliases PASS
+fixed arbitration exit=0
+arbitration PASS
+fixed limits exit=0
+limits PASS
+fixed differential exit=0
+three seeds x four widths x 24000 operations = 288000 comparisons
+differential PASS
+fixed-asan-ubsan binary_sha256 5e96ca3e3e756b6e5d4944c5df8bd36c243ba0263d923221eef40826673d066d
+fixed-asan-ubsan growth exit=0
+growth PASS
+fixed-asan-ubsan aliases exit=0
+aliases PASS
+fixed-asan-ubsan arbitration exit=0
+arbitration PASS
+fixed-asan-ubsan limits exit=0
+limits PASS
+fixed-asan-ubsan differential exit=0
+three seeds x four widths x 24000 operations = 288000 comparisons
+differential PASS
+audit-oracle-fixed binary_sha256 ae71e9532e52dd628db2e1b75c195371c26b01ef28382f792117c535461127c1
+audit-oracle-fixed seed752 exit=0
+seed 752 operations 80000, query mismatches 0, reserve mismatches 0, first mismatch operation 0
+audit-oracle-old binary_sha256 bf965af0af3635844261b857db98d3a4cdbed0798bd598ff113869737b094f71
+audit-oracle-old seed752 exit=1
+seed 752 operations 80000, query mismatches 14462, reserve mismatches 34891, first mismatch operation 2400
+old binary_sha256 7b872bae85de279c5e9138466c419c7c8a5cf80a63fa81d0b20f39ed52348ca4
+old growth exit=1
+growth FAIL full after growth got 256, expected 18446744073709551615
+old aliases exit=1
+aliases FAIL distinct free cycle 256 got 18446744073709551615, expected 256
+old arbitration exit=0
+arbitration PASS
+old-modulo-only binary_sha256 154ba5a596a240a3d12ed507ee92971c2ffb4f52b62a07b4c6b5423ccb54a3c7
+old-modulo-only growth exit=1
+growth FAIL full after growth got 256, expected 18446744073709551615
+old-modulo-only aliases exit=0
+aliases PASS
+old-remap-only binary_sha256 9e6370c3ed59542e179ed57e1b8dc02559f42c4310e07d0426105d34ed2edd7b
+old-remap-only growth exit=0
+growth PASS
+old-remap-only aliases exit=1
+aliases FAIL distinct free cycle 256 got 18446744073709551615, expected 256
+consuming-query binary_sha256 09797f1acba7aacb6c444a3317470994dabfb5dcd0a82f3b7e1343b647f1f350
+consuming-query arbitration exit=1
+arbitration FAIL repeated query got 8, expected 7
+inclusive-expiry binary_sha256 6feb86c91e9d889c0a798f4a2fad4ab768d61fbd10add6478c0fa7d330055dbd
+inclusive-expiry aliases exit=1
+aliases FAIL live cycle at base got 256, expected 18446744073709551615
+inclusive-expiry arbitration exit=1
+arbitration FAIL base is still live got 7, expected 18446744073709551615
+all expected controls and mutations detected
+=== OK
+=== python3 remediation/simulator/tests/check_cache.py
+g++ (Debian 12.2.0-14+deb12u1) 12.2.0
+BASE 0449ce48fe5c93c5ebd7d3b100be069fb1fb34bb
+PASS first request owns shared tag in both source orders, late use once
+PASS LRU insertion evicts only valid probe despite an empty way; MRU control retains both
+host-order demand@100 issue@5: demand done 251, redundant probe
+cycle-order issue@5 demand@100: demand done 156, useful probe
+PASS demand@10 resolves host-installed probe@90
+PASS redundant probe's LRU promotion flips a different owner's eventual feedback
+PASS independent L1 probe feedback on a merged, ordinary-origin LLC transfer
+PASS -W20 permits memory starts at cycles 19 and 20 (adjacent buckets)
+corrected standalone executable SHA256 30df6e54ce536264bd35a2ee3263b2caa765567ce717afe56ced2581324111d4
+issue=5 lookup=6 demand=100 touch=101 fill=response=156 reverse-submit=0
+issue=5 lookup=6 demand=100 touch=101 fill=response=156 reverse-submit=1
+shared LLC: I lookup=2 LLC=3 D lookup=4 LLC=5 both fills=13 demand tag=16
+PASS 64 seeds x 2 insertion policies x 512 requests; timestamp, owner, source, latency and replacement witnesses
+PASS logged/unlogged directed timelines: byte-identical stdout
+PASS ASan UBSan LeakSanitizer
+KILLED host-order events mutation: /proj/remediation/simulator/tests/cache_events.cc:33: void {anonymous}::order(): Assertion `l1.untouched_probes(false) == 1 && !l1.is_resident(A)' failed.
+KILLED pending BFetch ownership theft mutation: /proj/remediation/simulator/tests/cache_events.cc:124: void {anonymous}::sources(): Assertion `l1.counts().probe_redundant == 1 && l1.take_pf_feedback().empty()' failed.
+KILLED LRU before invalid mutation: /proj/remediation/simulator/tests/cache_events.cc:70: void {anonymous}::replacement(): Assertion `l1.is_resident(A) && l1.is_resident(B) && !l1.is_resident(C)' failed.
+KILLED ignore LRU insertion mutation: /proj/remediation/simulator/tests/cache_events.cc:74: void {anonymous}::replacement(): Assertion `f[0].pc == (insert_lru ? owner + 4 : owner)' failed.
+KILLED install future tag mutation: /proj/remediation/simulator/tests/cache_events.cc:33: void {anonymous}::order(): Assertion `l1.untouched_probes(false) == 1 && !l1.is_resident(A)' failed.
+KILLED shallow lookup before lower hit mutation: /proj/remediation/simulator/tests/cache_events.cc:155: void {anonymous}::simultaneous(): Assertion `upper.counts().probe_data_timely == 1 && upper.counts().pf_late == 0' failed.
+KILLED train SQ as cache-data mutation: /proj/remediation/simulator/tests/cache_events.cc:112: void {anonymous}::sources(): Assertion `c.probe_data_late == (source == K::Load)' failed.
+KILLED discard probe provenance mutation: /proj/remediation/simulator/tests/cache_events.cc:37: void {anonymous}::order(): Assertion `f.size() == 1 && f[0].useful && f[0].probe && f[0].pc == owner' failed.
+=== OK
+=== python3 remediation/simulator/tests/check_cache_cutoff.py
+submitted (1, 0, 0, 0, 0)
+allocated (0, 1, 0, 0, 0)
+filled (0, 0, 1, 0, 0)
+first-touch (0, 0, 0, 1, 1)
+mixed (0, 0, 0, 2, 3)
+delivered (0, 0, 0, 0, 0)
+PASS all terminal categories; normal-owner negative feedback buffered separately from probes
+=== OK
+=== python3 remediation/simulator/tests/components.py
+g++ (Debian 12.2.0-14+deb12u1) 12.2.0
+correct ELF d1416ed9167acf05be8bb6d739c833cf7ef7db19816a1d13e69c68cfb895e746 exit 0
+648 operand placement/timestamp cases
+130 MHT learning to issued address cases, seed 752, full 64-bit domain
+ARF pending boundary, reversed completion order, later writer and zero register
+A guard ELF 60495d3cfe07a8ed0c82fc524c218c2f4305fe7385b9a5ec8362dd52c7d49f58 exit -6
+component: /proj/remediation/simulator/tests/operand_address.cc:42: void operand_cases(): Assertion `actual == expected' failed.
+signed multiply ELF e001d39be56b1389fe5bd2857d60beedb181e7dec7e2f5be09e9edcf2c225755 exit 1
+/tmp/tmpiogyllow/cbp2025/lib/bfetch.h:857:99: runtime error: signed integer overflow: 2 * 4611686018427387904 cannot be represented in type 'long int'
+writeback age ELF 52f54aa1a1d93d4b8a457bbbf16d0526562045460f5863b1542a4e000d4eaca4 exit -6
+component: /proj/remediation/simulator/tests/operand_address.cc:85: void completed_values(): Assertion `engine.read_arf(1, 532, value) && value == 33 * 64' failed.
+=== OK
+=== python3 remediation/simulator/tests/check_bfetch_pipeline.py --mutations
+g++ (Debian 12.2.0-14+deb12u1) 12.2.0
+Seeded calendar covers 179544 cycles, finite age, cancellation and FIFO issue
+bfetch.h sha256=fd07bc320e717b225044ff1969fb06ec8f8e76d5938df0b5743e4f7ffb373daa
+stride_prefetcher.h sha256=757be8ab7f4d4fd28c622661556fc304acc09283b998d30042da022c811b8590
+bfetch_pipeline.cc sha256=cd86f3f15ae22512e2181717e6b702aa6f2b41e97ec303a2bddf7950f1e389dc
+flags: -std=c++17 -O0 -g0 -fno-access-control; clean run adds -fsanitize=address,undefined -fno-sanitize-recover=all
+two in-flight dynamic instances score fetch-time tournament, PaCo and indirect target samples
+staged lookup on cycle 11, owner=0 and block=0 retained through MHT replacement; positive@12 opens gate@12, positive@13 leaves earlier query blocked
+walk target learned between groups; width=1/2, full/altered/truncated trace annotations pass
+grant@12 deadline=44 putback@44 expire@45 identical address reissues@47
+audit triple-alias PCs: three alternating crossings each way, one distinct direct recovery
+stride RPT sentinel PC trains correctly, putback cancels issue, bounded FIFO full and expiry pass
+calendar seed=191 N=0 cycles=29924 choices=11235 blocked=7392 queued=1743 issued=1276 expired=461 terminal=6
+calendar seed=191 N=1 cycles=29924 choices=11235 blocked=7392 queued=4833 issued=3556 expired=1272 terminal=5
+calendar seed=191 N=64 cycles=29924 choices=11235 blocked=7392 queued=1831 issued=1346 expired=479 terminal=6
+calendar seed=2025 N=0 cycles=29924 choices=11167 blocked=7587 queued=1707 issued=1248 expired=454 terminal=5
+calendar seed=2025 N=1 cycles=29924 choices=11167 blocked=7587 queued=4830 issued=3585 expired=1239 terminal=6
+calendar seed=2025 N=64 cycles=29924 choices=11167 blocked=7587 queued=1796 issued=1304 expired=487 terminal=5
+detected score-younger-state: FAIL line 63 bf.stat_tournament_cond == 2 && bf.stat_tournament_correct == 0
+detected admit-during-lookup: FAIL line 90 bf.next_event_cycle() == 12 && bf.stat_candidates == 0 && bf.candidates.size() == 1
+detected erase-pc-zero: FAIL line 95 bf.issue(p, 12) && p.address == 0 && p.pc == 0 && !p.probe
+detected retain-canceled-duplicate: FAIL line 186 bf.issue(p, 47) && p.probe && p.address == 0x1000
+detected walk-past-width: FAIL line 150 walk(false, false, 1) == expected
+=== OK
+=== bash remediation/simulator/tests/check_resolved_history.sh
+checkpoint
+2e6bf1779fcf2fbf226ab485cedb774fdcc9bb992878d865a1f1eb9abaacdae3
+adjacent older_index=8 younger_index=28 iterations=2,1 prediction_checkpoints=1
+interleaved older_index=8 younger_index=28 iterations=1,2 prediction_checkpoints=2
+interleaved exit=1
+corrected
+de5865dd6015435b82140867a2e0a5e30bffc66f819e4424ab3c7d5e596508f1
+adjacent older_index=8 younger_index=28 iterations=2,1 prediction_checkpoints=1
+interleaved older_index=8 younger_index=28 iterations=2,1 prediction_checkpoints=2
+interleaved exit=0
+=== OK
+=== g++ -std=c++17 -O2 -fno-access-control -Icbp2025 -Icbp2025/lib remediation/simulator/tests/bfetch_policy.cc -o /tmp/policy
+=== OK
+=== /tmp/policy
+exhaustive nonzero-PC feedback cases=45056
+period=0 blocked_A=2048 blocked_B=2048 grants_A=0 grants_B=0
+period=1 blocked_A=2048 blocked_B=2048 grants_A=2048 grants_B=2048
+period=2 blocked_A=2048 blocked_B=2048 grants_A=0 grants_B=2048
+period=3 blocked_A=2048 blocked_B=2048 grants_A=683 grants_B=682
+period=7 blocked_A=2048 blocked_B=2048 grants_A=293 grants_B=292
+period=16 blocked_A=2048 blocked_B=2048 grants_A=0 grants_B=256
+period=64 blocked_A=2048 blocked_B=2048 grants_A=0 grants_B=64
+period=127 blocked_A=2048 blocked_B=2048 grants_A=16 grants_B=16
+period=3 near unsigned rollover eligibility=10010
+maximum-interval terminal comparison eligibility=0100
+=== OK
+=== python3 remediation/simulator/verification/check_records.py
+PASS both source/ELF identities, four historical full reports, 84 fresh reports, complete cohort, repeats, conservation, heap controls, origins, sanitized equivalence, interventions and CSV.
+=== OK
+=== python3 remediation/integration/tests/predictor_mutants.py
+clean 0 10 boundary snapshots; multi-cycle shadow 0/1/2, younger execution before prefix, owner-specific loop transition, cancellation, tournament aliases and intervening training pass
+private-seed-escape 1 a == b && b == c
+stale-loop-owner 1 p.active_hist.ltable[ai].CurrentIter == 2 && p.active_hist.ltable[bi].CurrentIter == 1
+live-local-history 1 e.walk && e.walk->pc == B && e.walk->depth == 2
+dynamic-owner-erasure 1 rejected && e.predictions.size() == 1
+=== OK
+=== g++ -std=c++17 -Wall -Wextra -Werror -pedantic -Icbp2025/lib remediation/integration/tests/projected_registers.cc -o /tmp/projected-registers
+=== OK
+=== /tmp/projected-registers
+=== OK
+=== g++ -std=c++17 -O1 -g1 -fno-access-control -fsanitize=address,undefined -fno-sanitize-recover=all -Icbp2025 -Icbp2025/lib remediation/integration/tests/projected_consumers.cc -o /tmp/projected_consumers
+=== OK
+=== /tmp/projected_consumers
+=== OK
+=== g++ -std=c++17 -O1 -g1 -fno-access-control -fsanitize=address,undefined -fno-sanitize-recover=all -Icbp2025 -Icbp2025/lib remediation/integration/tests/projected_bfetch_loop.cc -o /tmp/projected_bfetch_loop
+=== OK
+=== /tmp/projected_bfetch_loop
+All projected_bfetch_loop tests passed successfully.
+=== OK
+=== g++ -std=c++17 -O1 -g1 -fno-access-control -fsanitize=address,undefined -fno-sanitize-recover=all -Icbp2025 -Icbp2025/lib remediation/integration/tests/projected_rbias.cc cbp2025/predictors/runlts/my_cond_branch_predictor.cc -o /tmp/projected_rbias
+=== OK
+=== /tmp/projected_rbias
+(BIM 163840) (Tagged 1114481) (TraditionalSC 238616) (TotalSC 292493) 
+StorageSizeKiB = 191.749756 (1570814 bits)(BIM 163840) (Tagged 1114481) (TraditionalSC 238616) (TotalSC 292493) 
+StorageSizeKiB = 191.749756 (1570814 bits)(BIM 163840) (Tagged 1114481) (TraditionalSC 238616) (TotalSC 292493) 
+StorageSizeKiB = 191.749756 (1570814 bits)(BIM 163840) (Tagged 1114481) (TraditionalSC 238616) (TotalSC 292493) 
+StorageSizeKiB = 191.749756 (1570814 bits)(BIM 163840) (Tagged 1114481) (TraditionalSC 238616) (TotalSC 292493) 
+StorageSizeKiB = 191.749756 (1570814 bits)(BIM 163840) (Tagged 1114481) (TraditionalSC 238616) (TotalSC 292493) 
+StorageSizeKiB = 191.749756 (1570814 bits)(BIM 163840) (Tagged 1114481) (TraditionalSC 238616) (TotalSC 292493) 
+StorageSizeKiB = 191.749756 (1570814 bits)(BIM 163840) (Tagged 1114481) (TraditionalSC 238616) (TotalSC 292493) 
+StorageSizeKiB = 191.749756 (1570814 bits)(BIM 163840) (Tagged 1114481) (TraditionalSC 238616) (TotalSC 292493) 
+StorageSizeKiB = 191.749756 (1570814 bits)(BIM 163840) (Tagged 1114481) (TraditionalSC 238616) (TotalSC 292493) 
+StorageSizeKiB = 191.749756 (1570814 bits)(BIM 163840) (Tagged 1114481) (TraditionalSC 238616) (TotalSC 292493) 
+StorageSizeKiB = 191.749756 (1570814 bits)(BIM 163840) (Tagged 1114481) (TraditionalSC 238616) (TotalSC 292493) 
+StorageSizeKiB = 191.749756 (1570814 bits)(BIM 163840) (Tagged 1114481) (TraditionalSC 238616) (TotalSC 292493) 
+StorageSizeKiB = 191.749756 (1570814 bits)
+All projected_rbias tests passed successfully.
+=== OK
+=== finished, 0 steps failed

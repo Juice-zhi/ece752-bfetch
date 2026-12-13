@@ -360,4 +360,5 @@ private:
 struct WalkRegisterInputs {
     const ProjectedRegisterSource *rbias = nullptr;
     const ProjectedRegisterSource *bfetch = nullptr;
+    bool rbias_cleared = false;   // for the run report, the core predictor applies the rule
 };

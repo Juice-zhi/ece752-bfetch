@@ -6,6 +6,7 @@
 #   shadow_*   the oracle drives the lookahead, and a predictor is scored on the same branches:
 #              TAGE-SC-L, then RUNLTS with the registers of the walk's start, with projected
 #              values and with the true values along the path, which no hardware has
+# The cleared setting and the other variants run with results/rbias/pilot/run.sh.
 # Existing logs are kept, so the script resumes after an interruption.
 #   docker run --rm -v "$PWD:/proj" cbp-dev bash /proj/scripts/run_rbias.sh [jobs]
 set -euo pipefail

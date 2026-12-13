@@ -19,6 +19,9 @@ struct CoreLookahead
     virtual void register_inputs(const ProjectedRegisterSource *, uint64_t /*walk_id*/,
                                  uint64_t /*pc*/, uint64_t /*depth*/, uint64_t /*cycle*/) {}
     virtual bool uses_register_inputs() const { return false; }
+    // Cleared: the registers the walk may have changed become unavailable instead of taking a
+    // projected value.
+    virtual void set_cleared_inputs(bool) {}
     // Used only by the explicitly trace-informed shadow observer.
     virtual void set_observer_reg(uint64_t, uint64_t) {}
     // Whether the predictor would use this register, if it has a value, at this branch.

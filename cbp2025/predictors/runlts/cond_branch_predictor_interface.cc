@@ -35,12 +35,14 @@ class RunltsLookahead : public CoreLookahead
     bool active = false;
     std::optional<uint64_t> conditional_lookup;
     RegisterSet changed;                      // registers the walk may have changed since it started
+    bool cleared = false;                     // make them unavailable instead of projecting them
 public:
     // Projector reads for RBias, by outcome. Printed only when there are any.
     uint64_t reads_completed = 0, reads_projected = 0, reads_unavailable = 0;
 
     bool supports_isolated_observation() const override { return true; }
     bool uses_register_inputs() const override { return true; }
+    void set_cleared_inputs(bool on) override { cleared = on; }
     void begin() override
     {
         if (active) throw std::logic_error("overlapping RUNLTS lookahead contexts");
@@ -54,6 +56,7 @@ public:
     // becomes unavailable, as RUNLTS treats a register whose decoded writer has not executed. The
     // other registers keep their start values, including the ones RUNLTS aged out. Only registers
     // that RBias trusts at this branch are read, since the others cannot affect the prediction.
+    // Cleared inputs project nothing, so every changed register becomes unavailable.
     void register_inputs(const ProjectedRegisterSource *source, uint64_t walk_id, uint64_t pc,
                          uint64_t depth, uint64_t cycle) override
     {
@@ -69,7 +72,8 @@ public:
         }
         for (size_t reg = 0; reg < REGISTERS; ++reg) {
             if (!changed[reg] || !trusts_register(pc, reg)) continue;
-            const auto value = source->lookup({walk_id, pc, depth, cycle, reg});
+            std::optional<ProjectedRegisterValue> value;
+            if (!cleared) value = source->lookup({walk_id, pc, depth, cycle, reg});
             if (!value) {
                 ++reads_unavailable;
                 cbp2025_RUNLTS.lookahead_clear_reg(reg);

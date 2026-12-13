@@ -484,7 +484,7 @@ public:
         printf("BFETCH_PROBE_PERIOD = %lu\n", probe_period);
         // Printed only when on, so that logs with both off match earlier builds.
         if (registers.bfetch) printf("BFETCH_PROJECTED_REG = 1\n");
-        if (registers.rbias) printf("BFETCH_PROJECTED_RBIAS = 1\n");
+        if (registers.rbias) printf("BFETCH_PROJECTED_RBIAS = %d\n", registers.rbias_cleared ? 2 : 1);
         printf("Lookaheads started :%lu\n", stat_lookaheads);
         printf("Branches skipped while engine busy :%lu\n", stat_engine_busy);
         printf("Avg lookahead depth :%.3f\n", stat_depth_sum / la);
@@ -502,6 +502,7 @@ public:
             }
             if (shadow) {
                 printf("Shadow register values : %s\n", shadow_fresh ? "true values along the path" :
+                       registers.rbias_cleared ? "unavailable once the path may change them" :
                        registers.rbias ? "projected along the path" : "from the lookahead start");
                 for (int b = 0; b < 8; b++) {
                     uint64_t n = 0, c = 0;

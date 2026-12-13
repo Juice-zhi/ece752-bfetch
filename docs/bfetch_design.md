@@ -38,7 +38,7 @@ When the core decodes a branch, B-Fetch walks ahead along the predicted path, on
 11. **Lookahead predictors.**
     - `oracle` follows the true path read ahead from the trace.
     - `tournament` is B-Fetch's own predictor.
-    - `core` uses the simulator's conditional branch predictor read-only: TAGE-SC-L in `cbp`, RUNLTS in `cbp_runlts`. A lookahead copies the predictor's speculative history, predicts with the copy and advances the copy, and never trains a table. RUNLTS's RBias sees the register values that are ready when the lookahead starts, so they may be stale for branches further ahead.
+    - `core` uses the simulator's conditional branch predictor read-only: TAGE-SC-L in `cbp`, RUNLTS in `cbp_runlts`. A lookahead copies the predictor's speculative history, predicts with the copy and advances the copy, and never trains a table. RUNLTS's RBias sees the register values that are ready when the lookahead starts, so they may be stale for branches further ahead. `-K projected_rbias=1` gives it projected values for the registers the path may have changed, from depth 1 on, and `projected_rbias=2` makes those registers unavailable to it. Both are off by default, are not part of the paper, and are measured in [rbias_projection.md](rbias_projection.md).
 12. **Training timing.** The BrTC and MHT learn at commit, as in the paper. The tournament predictor and the confidence estimator learn at fetch with the branch's outcome, after any lookahead that branch starts.
 13. **Insertion position.** Prefetched blocks enter the caches at the MRU position like demand fills, as in the paper. `-K l1pflru=1` inserts them at LRU in the L1D and `-K llcpflru=1` in the L2 and L3. In side tests (`results/mitig`) LRU insertion in the L1D removes most of the slowdown on web_14 and int_30, and in the L2 and L3 it helps infra_2, but both cost a few points on traces where B-Fetch helps, so the main runs keep MRU insertion.
 
@@ -61,7 +61,8 @@ These numbers separate prefetches lost to wrong paths from prefetches lost to wr
 | `lib/cbp.cc` | flags `-N` (stride prefetcher off), `-B`, `-C`, `-L`, `-K`, `-W`; reads the trace ahead when B-Fetch is on |
 | `lib/uarchsim.cc` | `-b` no longer skips the branch predictor, which crashed TAGE-SC-L: the predictor is always called and trained, and the core ignores its mispredictions; B-Fetch hooks at fetch, decode and commit; the prefetch drain loop is shared by both prefetchers |
 | `lib/cache.h`, `lib/cache.cc` | L1D prefetch accounting: useful, late, useless, redundant; per-load feedback for B-Fetch; optional main memory bandwidth limit (`-W`); optional LRU insertion of prefetches (`l1pflru`, `llcpflru`); average demand latency per level |
-| `lib/bfetch.h`, `lib/core_lookahead.h` | new: B-Fetch and the lookahead interface to the core predictor; `-K` knobs `brtc`, `mht`, `width`, `filter`, `filterinit`, `filterthr`, `probe` |
+| `lib/bfetch.h`, `lib/core_lookahead.h` | new: B-Fetch and the lookahead interface to the core predictor; `-K` knobs `brtc`, `mht`, `width`, `filter`, `filterinit`, `filterthr`, `probe`, `shadow`, `projected_reg`, `projected_rbias` |
+| `lib/projected_registers.h` | new: register values projected along the predicted path, for B-Fetch's addresses and for RUNLTS's RBias |
 | `cbp2016_tage_sc_l.h` | `HistoryUpdate` works on any history copy; three read-only lookahead methods |
 | `predictors/runlts/` | RUNLTS from its CBP2025 release, with the same two changes |
 | `Makefile` | builds `cbp` (TAGE-SC-L) and `cbp_runlts` |
@@ -70,7 +71,7 @@ Without the new flags every run gives exactly the same result as the original si
 
 ## Shadow scoring of the core predictor
 
-With `-B oracle -K shadow=1`, every oracle lookahead also asks the core predictor, read-only, to predict each conditional branch on the true path, and pushes the true outcome into its lookahead history. TAGE-SC-L (`cbp`) and RUNLTS (`cbp_runlts`) are then scored on exactly the same branches at each lookahead depth, which the normal `-B core` runs cannot do, because each predictor's own confidence decides how deep its lookahead goes. `shadow=2` also overwrites RUNLTS's lookahead register values with the true values written along the path, which bounds what projecting register values for RBias could gain. Shadow mode does not change timing or prefetches. It changes TAGE-SC-L's own fetch-time mispredictions by about 0.04% and RUNLTS's not at all.
+With `-B oracle -K shadow=1`, every oracle lookahead also asks the core predictor, read-only, to predict each conditional branch on the true path, and pushes the true outcome into its lookahead history. TAGE-SC-L (`cbp`) and RUNLTS (`cbp_runlts`) are then scored on exactly the same branches at each lookahead depth, which the normal `-B core` runs cannot do, because each predictor's own confidence decides how deep its lookahead goes. `shadow=2` also overwrites RUNLTS's lookahead register values with the true values written along the path. It shows what a perfect projector would give RBias. It is not an upper bound on accuracy, because RBias was not trained on such values. `shadow=1` together with `projected_rbias` scores RUNLTS with that setting instead, and counts how many registers the crossed blocks wrote, how many of them had a projected value and how many of those were right. Shadow mode does not change timing or prefetches. It changes TAGE-SC-L's own fetch-time mispredictions by about 0.04% and RUNLTS's not at all.
 
 ## Fixed: RUNLTS read uninitialized memory
 

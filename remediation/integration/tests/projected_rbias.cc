@@ -142,10 +142,46 @@ static void exercise(uint64_t step, bool steady, bool finished)
     la.end();
 }
 
+// Cleared inputs make each register the walk may have changed unavailable, even where the projector
+// has a value for it. The other registers keep their values from the start.
+static void cleared_inputs()
+{
+    beginCondDirPredictor();
+    Lookahead la;
+    Core core;
+    cbp2025_RUNLTS.decode_notify(1, 0, STEADY);
+    cbp2025_RUNLTS.execute_notify(1, 0, STEADY, 0x77);
+    core.regs[INNER.reg] = 0x100000;
+    core.regs[OUTER.reg] = 0x200000;
+    for (int i = 0; i < 8; ++i) core.iterate(OUTER, 5);
+    for (int i = 0; i < 8; ++i) core.iterate(INNER, 8);
+    core.decode(OUTER);   // in flight when the walks start
+    const uint64_t counter = core.regs[INNER.reg], outer = core.regs[OUTER.reg] + 5;
+    uint64_t walk = 0;
+    for (bool cleared : {true, false, true}) {
+        la.set_cleared_inputs(cleared);
+        la.begin();
+        ++walk;
+        const uint64_t fixed = held(STEADY), values = la.reads_completed + la.reads_projected, reads = la.reads();
+        for (uint64_t depth = 0; depth < 4; ++depth) {
+            la.register_inputs(&core.projector, walk, INNER.pc, depth, core.cycle);
+            if (depth == 0) assert(holds(INNER.reg, counter));
+            else if (cleared) assert(held(INNER.reg) == UNAVAILABLE && held(OUTER.reg) == UNAVAILABLE);
+            else assert(holds(INNER.reg, counter + depth * 8) && holds(OUTER.reg, outer));
+            assert(held(STEADY) == fixed && fixed != UNAVAILABLE);
+            core.projector.notify_walk_block(walk, depth, INNER.key());
+        }
+        assert(la.reads() == reads + 6);   // two changed registers at three branches
+        assert(la.reads_completed + la.reads_projected == values + (cleared ? 0 : 6));
+        la.end();
+    }
+}
+
 int main()
 {
     for (uint64_t step : {3, 8, 24})   // the digest of an integer keeps its 6 low bits
         for (bool steady : {true, false})
             for (bool finished : {true, false}) exercise(step, steady, finished);
+    cleared_inputs();
     std::cout << "\nAll projected_rbias tests passed successfully.\n";
 }
