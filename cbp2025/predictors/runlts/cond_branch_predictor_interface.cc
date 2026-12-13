@@ -31,15 +31,57 @@
 // A walk writes only its private history and the lookup scratch.
 class RunltsLookahead : public CoreLookahead
 {
+    static constexpr size_t REGISTERS = 65;   // RUNLTS tracks registers 0 to 64
     bool active = false;
     std::optional<uint64_t> conditional_lookup;
+    RegisterSet changed;                      // registers the walk may have changed since it started
+    bool cleared = false;                     // make them unavailable instead of projecting them
 public:
+    // Projector reads for RBias, by outcome. Printed only when there are any.
+    uint64_t reads_completed = 0, reads_projected = 0, reads_unavailable = 0;
+
     bool supports_isolated_observation() const override { return true; }
+    bool uses_register_inputs() const override { return true; }
+    void set_cleared_inputs(bool on) override { cleared = on; }
     void begin() override
     {
         if (active) throw std::logic_error("overlapping RUNLTS lookahead contexts");
         active = true;
+        changed.reset();
         cbp2025_RUNLTS.lookahead_begin();
+    }
+    // With a register source, RBias sees the register values from the walk's start at its first
+    // branch. From then on, each register that an instruction in flight at the start or a block
+    // crossed since then writes takes the value projected for this branch. Without a projection it
+    // becomes unavailable, as RUNLTS treats a register whose decoded writer has not executed. The
+    // other registers keep their start values, including the ones RUNLTS aged out. Only registers
+    // that RBias trusts at this branch are read, since the others cannot affect the prediction.
+    // Cleared inputs project nothing, so every changed register becomes unavailable.
+    void register_inputs(const ProjectedRegisterSource *source, uint64_t walk_id, uint64_t pc,
+                         uint64_t depth, uint64_t cycle) override
+    {
+        if (!source || depth == 0) return;
+        source->block_writes(walk_id, depth - 1, changed);
+        if (depth == 1) {
+            // At the start RUNLTS already holds the value of each register whose last decoded
+            // writer has executed.
+            RegisterSet inflight;
+            source->inflight_writes(walk_id, inflight);
+            for (size_t reg = 0; reg < REGISTERS; ++reg)
+                if (inflight[reg] && cbp2025_RUNLTS.lookahead_reg(reg) == ~uint64_t{0}) changed.set(reg);
+        }
+        for (size_t reg = 0; reg < REGISTERS; ++reg) {
+            if (!changed[reg] || !trusts_register(pc, reg)) continue;
+            std::optional<ProjectedRegisterValue> value;
+            if (!cleared) value = source->lookup({walk_id, pc, depth, cycle, reg});
+            if (!value) {
+                ++reads_unavailable;
+                cbp2025_RUNLTS.lookahead_clear_reg(reg);
+                continue;
+            }
+            ++(value->origin == ProjectedRegisterOrigin::projection ? reads_projected : reads_completed);
+            cbp2025_RUNLTS.lookahead_set_reg(reg, value->value);
+        }
     }
     bool predict(uint64_t pc) override
     {
@@ -57,6 +99,7 @@ public:
     }
     void end() override { active = false; conditional_lookup.reset(); }
     void set_observer_reg(uint64_t reg, uint64_t value) override { cbp2025_RUNLTS.lookahead_set_reg(reg, value); }
+    bool trusts_register(uint64_t pc, uint64_t reg) const override { return cbp2025_RUNLTS.trusts_register(pc, reg); }
 };
 
 static uint64_t initial_seed;
@@ -219,5 +262,11 @@ void endCondDirPredictor()
 {
     get_core_lookahead()->end();
     cbp2025_RUNLTS.terminate();
+    const auto &la = static_cast<const RunltsLookahead &>(*get_core_lookahead());
+    if (la.reads_completed + la.reads_projected + la.reads_unavailable) {
+        printf("RBias projected register reads, completed write :%lu\n", la.reads_completed);
+        printf("RBias projected register reads, projection :%lu\n", la.reads_projected);
+        printf("RBias projected register reads, unavailable :%lu\n", la.reads_unavailable);
+    }
     std::fflush(stdout);
 }

@@ -28,5 +28,8 @@ public:
     bool lookahead_predict(u64 PC);
     void lookahead_push(u64 PC, int brtype, bool taken, u64 nextPC);
     void lookahead_set_reg(u64 reg, u64 value);
+    void lookahead_clear_reg(u64 reg);
+    u64 lookahead_reg(u64 reg) const;   // the digest RBias reads, or ~0 when unavailable
+    bool trusts_register(u64 pc, u64 reg) const;   // the weight that lets RBias use it is not negative
     u64 seed() const;   // the generator state, for run reports
 } inline cbp2025_RUNLTS;

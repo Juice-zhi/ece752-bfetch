@@ -87,6 +87,13 @@ uarchsim_t::uarchsim_t(bool campaign)
       if (BFETCH_PROJECTED_REG) {
          c.registers.bfetch = &projector;
       }
+      if (BFETCH_PROJECTED_RBIAS) {
+         if (!get_core_lookahead()->uses_register_inputs())
+            throw std::invalid_argument("projected RBias registers need a predictor that reads registers");
+         c.registers.rbias = &projector;
+         c.registers.rbias_cleared = BFETCH_PROJECTED_RBIAS == 2;
+         get_core_lookahead()->set_cleared_inputs(c.registers.rbias_cleared);
+      }
       bfetch.configure(c, (BFETCH_PRED == 2 || BFETCH_SHADOW) ? get_core_lookahead() : nullptr);
    }
 }

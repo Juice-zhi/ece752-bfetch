@@ -13,7 +13,7 @@ The integrated-correctness branch combines chronological CPU and cache timing, p
 | `scripts/` | Run, parse and summary scripts |
 | `results/` | Simulator logs and CSV summaries |
 | `bin/` | Frozen simulator binaries, one set per results folder |
-| `docs/` | `bfetch_design.md` maps the paper to our code, `status_report.docx` is built from `status_report.json` |
+| `docs/` | `bfetch_design.md` maps the paper to our code, `corrected_study.md` and `rbias_projection.md` report the results on the corrected simulator, `status_report.docx` is built from `status_report.json` |
 
 ## Setup
 
@@ -53,6 +53,7 @@ Other configurations, with oracle disambiguation:
 - The stride prefetcher gains 2.25% against 5.82% historically, so B-Fetch now beats it on geomean. The three large traces cause the swap.
 - Letting one blocked candidate in 64 through the filter adds about 1.1% geomean, but 15 to 25 traces end up more than 1% slower than without prefetching.
 - The register projection from pull request 2 adds about 0.3% geomean, and no trace ends up more than 1% slower than without prefetching.
+- Projected register values for RUNLTS's RBias component do not help. RUNLTS makes 0.9% more mispredictions along the oracle's path with them. If RBias instead ignores every register the path may have changed, it makes 1.4% fewer, and 2.9% fewer at depth 16 to 31. Neither makes B-Fetch faster. [rbias_projection.md](docs/rbias_projection.md) has the details.
 
 ## Our changes to the simulator
 
@@ -132,7 +133,7 @@ Lowering the threshold to 0.5 deepens RUNLTS's lookahead from 7.6 to 11.6 branch
 
 `python scripts/variant_summary.py results/round1/runs.csv v1=results/main_v1/bf_oracle p64=results/filter/p64` compares variants trace by trace.
 
-Shadow results, v5: on the same branches, RUNLTS makes 14% fewer mispredictions than TAGE-SC-L on the first lookahead branch but only 5% fewer at depth 16 to 31, over all 105 traces. Giving RUNLTS the true register values along the path cuts its deep mispredictions by up to 6% on 26 traces and brings its edge back from 5% to 11%, so stale values explain most of the drop. TAGE-SC-L's shadow scores are in `results/main_v5/bf_oracle`, RUNLTS's in `results/shadow_v5`. `python scripts/shadow_summary.py results/shadow results/round1/runs.csv results/main_v1/runs.csv [base new]` prints the table.
+Shadow results, v5: on the same branches, RUNLTS makes 14% fewer mispredictions than TAGE-SC-L on the first lookahead branch but only 5% fewer at depth 16 to 31, over all 105 traces. Giving RUNLTS the true register values along the path cut its mispredictions at that depth by 6% on 26 traces, but 93% of that came from fp_8, and without it the cut is 0.5%. Earlier versions of this file said that stale register values explain most of the drop, which these numbers do not support. [rbias_projection.md](docs/rbias_projection.md) repeats the test on the corrected simulator with all 105 traces. TAGE-SC-L's shadow scores are in `results/main_v5/bf_oracle`, RUNLTS's in `results/shadow_v5`. `python scripts/shadow_summary.py results/shadow results/round1/runs.csv results/main_v1/runs.csv [base new]` prints the table.
 
 ## Third-party code
 

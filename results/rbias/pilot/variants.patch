@@ -1,0 +1,243 @@
+diff a/lib/bfetch.h b/lib/bfetch.h
+--- a/lib/bfetch.h
++++ b/lib/bfetch.h
+@@ -3,6 +3,8 @@
+ // adapted to the CBP2025 trace-driven timing model. docs/bfetch_design.md maps each
+ // structure of the paper to this code and lists where we had to make choices.
+ 
++#include <cstdlib>
++#include <string>
+ #include <algorithm>
+ #include <array>
+ #include <cstdint>
+@@ -921,8 +923,18 @@
+             if (truth && truth->pc != w.pc) { w.on_path = false; truth = nullptr; }   // the BrTC led off the true path
+             if (mode == LookaheadPredictor::Oracle && !truth) { finish_walk(StopOffPath, cycle); return; }
+             if (shadow_fresh && w.depth > 0)   // writes of the block the lookahead just crossed
++                for (const auto &write : recs[w.depth - 1].writes) {
++                    // Pilot variant loaded: true values only for writes that a load in the block decides.
++                    static const bool loads_only = std::getenv("RBIAS_PILOT") && std::string(std::getenv("RBIAS_PILOT")) == "loaded";
++                    if (loads_only && !write.loaded) core->clear_observer_reg(write.reg);
++                    else core->set_observer_reg(write.reg, write.value);
++                }
++
++            // Pilot variant drive-true: RUNLTS drives the walk, and RBias sees the true values written
++            // by the blocks it crossed while it is still on the true path. No hardware can do this.
++            static const bool drive_true = std::getenv("RBIAS_PILOT") && std::string(std::getenv("RBIAS_PILOT")) == "drive-true";
++            if (drive_true && mode == LookaheadPredictor::Core && w.on_path && w.depth > 0 && static_cast<size_t>(w.depth) <= recs.size())
+                 for (const auto &write : recs[w.depth - 1].writes) core->set_observer_reg(write.reg, write.value);
+-
+             if (mode == LookaheadPredictor::Core || shadow)
+                 core->register_inputs(registers.rbias, w.id, w.pc, w.depth, cycle);
+             if (shadow && registers.rbias && w.depth > 0) score_projections(w, recs[w.depth - 1].writes, cycle);
+diff a/lib/cbp.cc b/lib/cbp.cc
+--- a/lib/cbp.cc
++++ b/lib/cbp.cc
+@@ -265,7 +265,8 @@
+            brecs.back().loads.emplace_back(next->pc, next->addr);
+         // Shadow scoring with true or projected registers needs the values written between
+         // branches, a branch's own write included, since it lands after the branch is predicted.
+-        if ((BFETCH_SHADOW == 2 || (BFETCH_SHADOW && BFETCH_PROJECTED_RBIAS)) && next->D.valid && !brecs.empty())
++        static const bool drive_true = std::getenv("RBIAS_PILOT") && !strcmp(std::getenv("RBIAS_PILOT"), "drive-true");
++        if ((drive_true || BFETCH_SHADOW == 2 || (BFETCH_SHADOW && BFETCH_PROJECTED_RBIAS)) && next->D.valid && !brecs.empty())
+         {
+            bool by_load = next->is_load;
+            for (const auto *source : {&next->A, &next->B, &next->C})
+diff a/lib/core_lookahead.h b/lib/core_lookahead.h
+--- a/lib/core_lookahead.h
++++ b/lib/core_lookahead.h
+@@ -21,6 +21,7 @@
+     virtual bool uses_register_inputs() const { return false; }
+     // Used only by the explicitly trace-informed shadow observer.
+     virtual void set_observer_reg(uint64_t, uint64_t) {}
++    virtual void clear_observer_reg(uint64_t) {}
+     // Whether the predictor would use this register, if it has a value, at this branch.
+     virtual bool trusts_register(uint64_t /*pc*/, uint64_t /*reg*/) const { return false; }
+     virtual ~CoreLookahead() = default;
+diff a/lib/uarchsim.cc b/lib/uarchsim.cc
+--- a/lib/uarchsim.cc
++++ b/lib/uarchsim.cc
+@@ -38,6 +38,33 @@
+ #include "uarchsim.h"
+ #include "operand_readiness.h"
+ #include "parameters.h"
++
++// Pilot: what RBias sees in the core when it predicts a conditional branch, by the number of
++// branches since the register was last written. Age 0 is a write since the previous branch.
++uint64_t pilot_core_reg(uint64_t reg);
++uint64_t pilot_digest(uint64_t reg, uint64_t value);
++bool pilot_trusts(uint64_t pc, uint64_t reg);
++static uint64_t pilot_branches = 0, pilot_value[65], pilot_block[65], pilot_view[2][9][3];
++static void pilot_core_view(uint64_t pc)
++{
++   for (uint64_t reg = 0; reg <= 64; ++reg) {
++      if (!pilot_block[reg] && !pilot_value[reg]) continue;
++      const uint64_t age = pilot_branches - pilot_block[reg];
++      const int k = age < 4 ? int(age) : age < 8 ? 4 : age < 16 ? 5 : age < 32 ? 6 : age < 64 ? 7 : 8;
++      const uint64_t seen = pilot_core_reg(reg);
++      const int kind = seen == ~uint64_t{0} ? 0 : seen == pilot_digest(reg, pilot_value[reg]) ? 1 : 2;
++      ++pilot_view[0][k][kind];
++      if (pilot_trusts(pc, reg)) ++pilot_view[1][k][kind];
++   }
++}
++void pilot_print()
++{
++   const char *age[] = {"0", "1", "2", "3", "4-7", "8-15", "16-31", "32-63", "64+"};
++   for (int t = 0; t < 2; ++t)
++      for (int k = 0; k < 9; ++k)
++         printf("Core view of %s registers written %s branches ago : %lu unavailable, %lu current, %lu older\n",
++                t ? "trusted" : "all", age[k], pilot_view[t][k][0], pilot_view[t][k][1], pilot_view[t][k][2]);
++}
+ 
+ uarchsim_t::uarchsim_t(bool campaign)
+       :L3(L3_SIZE, L3_ASSOC, L3_BLOCKSIZE, L3_LATENCY, (cache_t *)NULL)
+@@ -230,6 +257,7 @@
+    observe("FETCH", op->seq);
+    notify_instr_fetch(op->seq, op->piece, inst->pc, cycle);
+    const bool branch = is_br(inst->insn_class);
++   if (is_cond_br(inst->insn_class)) pilot_core_view(inst->pc);
+    op->mispredicted = BP.predict(op->seq, op->piece, inst->insn_class, inst->pc,
+                                   inst->is_taken, inst->next_pc, cycle);
+    if (branch) {
+@@ -247,6 +275,11 @@
+    // A not-taken prediction fetches pc+4. Direction can be wrong even when
+    // this is precisely the taken successor. No target is inferred for an
+    // actually not-taken branch, whose taken target is absent from the trace.
++   if (branch) ++pilot_branches;
++   if (inst->D.valid && inst->D.log_reg <= 64) {
++      pilot_value[inst->D.log_reg] = inst->D.value;
++      pilot_block[inst->D.log_reg] = pilot_branches;
++   }
+    const bool correct_fallthrough = is_cond_br(inst->insn_class) && !op->pred_taken &&
+                                     inst->is_taken && inst->next_pc == inst->pc + 4;
+    if (op->mispredicted && !correct_fallthrough && !PERFECT_BRANCH_PRED) redirect = op;
+diff a/predictors/runlts/cond_branch_predictor_interface.cc b/predictors/runlts/cond_branch_predictor_interface.cc
+--- a/predictors/runlts/cond_branch_predictor_interface.cc
++++ b/predictors/runlts/cond_branch_predictor_interface.cc
+@@ -16,6 +16,9 @@
+ 
+ // This file provides a sample predictor integration based on the interface provided.
+ 
++#include <array>
++#include <cstdlib>
++#include <string>
+ #include "lib/sim_common_structs.h"
+ #include "my_cond_branch_predictor.h"
+ #include "lib/core_lookahead.h"
+@@ -35,6 +38,11 @@
+     bool active = false;
+     std::optional<uint64_t> conditional_lookup;
+     RegisterSet changed;                      // registers the walk may have changed since it started
++    // Pilot variants. path: registers in flight at the start keep their start state. seen: only
++    // registers the core mostly has at this branch get a value. seen-true: the same with true values.
++    // clear: no projection, so every register the path is known to write becomes unavailable.
++    const std::string pilot = std::getenv("RBIAS_PILOT") ? std::getenv("RBIAS_PILOT") : "";
++    std::array<uint64_t, 65> true_value{};
+ public:
+     // Projector reads for RBias, by outcome. Printed only when there are any.
+     uint64_t reads_completed = 0, reads_projected = 0, reads_unavailable = 0;
+@@ -57,9 +65,15 @@
+     void register_inputs(const ProjectedRegisterSource *source, uint64_t walk_id, uint64_t pc,
+                          uint64_t depth, uint64_t cycle) override
+     {
++        if (pilot == "seen-true") {
++            for (size_t reg = 0; reg < REGISTERS; ++reg)
++                if (changed[reg] && cbp2025_RUNLTS.core_had(pc, reg)) cbp2025_RUNLTS.lookahead_set_reg(reg, true_value[reg]);
++                else if (changed[reg]) cbp2025_RUNLTS.lookahead_clear_reg(reg);
++            return;
++        }
+         if (!source || depth == 0) return;
+         source->block_writes(walk_id, depth - 1, changed);
+-        if (depth == 1) {
++        if (depth == 1 && pilot != "path") {
+             // At the start RUNLTS already holds the value of each register whose last decoded
+             // writer has executed.
+             RegisterSet inflight;
+@@ -69,7 +83,8 @@
+         }
+         for (size_t reg = 0; reg < REGISTERS; ++reg) {
+             if (!changed[reg] || !trusts_register(pc, reg)) continue;
+-            const auto value = source->lookup({walk_id, pc, depth, cycle, reg});
++            auto value = source->lookup({walk_id, pc, depth, cycle, reg});
++            if (pilot == "clear" || (pilot == "seen" && !cbp2025_RUNLTS.core_had(pc, reg))) value.reset();
+             if (!value) {
+                 ++reads_unavailable;
+                 cbp2025_RUNLTS.lookahead_clear_reg(reg);
+@@ -94,9 +109,19 @@
+         conditional_lookup.reset();
+     }
+     void end() override { active = false; conditional_lookup.reset(); }
+-    void set_observer_reg(uint64_t reg, uint64_t value) override { cbp2025_RUNLTS.lookahead_set_reg(reg, value); }
++    void set_observer_reg(uint64_t reg, uint64_t value) override
++    {
++        cbp2025_RUNLTS.lookahead_set_reg(reg, value);
++        if (reg < REGISTERS) { changed.set(reg); true_value[reg] = value; }
++    }
++    void clear_observer_reg(uint64_t reg) override { cbp2025_RUNLTS.lookahead_clear_reg(reg); }
+     bool trusts_register(uint64_t pc, uint64_t reg) const override { return cbp2025_RUNLTS.trusts_register(pc, reg); }
+ };
++
++uint64_t pilot_core_reg(uint64_t reg) { return cbp2025_RUNLTS.core_reg(reg); }
++uint64_t pilot_digest(uint64_t reg, uint64_t value) { return cbp2025_RUNLTS.digest_of(reg, value); }
++bool pilot_trusts(uint64_t pc, uint64_t reg) { return cbp2025_RUNLTS.trusts_register(pc, reg); }
++void pilot_print();
+ 
+ static uint64_t initial_seed;
+ const char *linked_predictor_family() { return "runlts"; }
+@@ -258,6 +283,7 @@
+ {
+     get_core_lookahead()->end();
+     cbp2025_RUNLTS.terminate();
++    pilot_print();
+     const auto &la = static_cast<const RunltsLookahead &>(*get_core_lookahead());
+     if (la.reads_completed + la.reads_projected + la.reads_unavailable) {
+         printf("RBias projected register reads, completed write :%lu\n", la.reads_completed);
+diff a/predictors/runlts/my_cond_branch_predictor.cc b/predictors/runlts/my_cond_branch_predictor.cc
+--- a/predictors/runlts/my_cond_branch_predictor.cc
++++ b/predictors/runlts/my_cond_branch_predictor.cc
+@@ -1293,6 +1293,11 @@
+     // Projected RBias inputs: a register written along the path whose value cannot be projected
+     // becomes unavailable, as one whose decoded producer has not executed.
+     void lookahead_clear_reg(UINT64 reg) { if (reg <= 64) la_hist.register_values.at(reg) = -1; }
++    // Pilot: a 2-bit counter per branch and register, up when the core had a value at that branch.
++    std::vector<std::array<uint8_t, 65>> had = std::vector<std::array<uint8_t, 65>>(1024);
++    bool core_had(UINT64 PC, UINT64 reg) const { return had[(PC >> 2) % had.size()][reg] >= 2; }
++    UINT64 core_reg(UINT64 reg) const { return RegFileState.at(reg).valid ? RegFileState.at(reg).payload : -1; }
++    UINT64 digest_of(UINT64 reg, UINT64 value) { return make_reg_digest(reg, value); }
+     UINT64 lookahead_reg(UINT64 reg) const { return reg <= 64 ? la_hist.register_values.at(reg) : -1; }
+     bool trusts_register(UINT64 PC, UINT64 reg) const { return reg <= 64 && WR.get(PC, reg) >= 0; }
+ 
+@@ -1633,6 +1638,10 @@
+             active_hist.register_values.at(i) = RegFileState.at(i).valid ? RegFileState.at(i).payload : -1; // hashed_value
+         }
+ 
++        for (int i = 0; i <= 64; ++i) {
++            auto &counter = had[(PC >> 2) % had.size()][i];
++            if (active_hist.register_values.at(i) != -1) counter += counter < 3; else counter -= counter > 0;
++        }
+         pred_time_histories.emplace(get_unique_inst_id(seq_no, piece), active_hist); // checkpoint current hist
+         const bool pred_taken = predict_using_given_hist(seq_no, piece, PC, active_hist, true /*pred_time_predict*/);
+         pred_time_histories.at(get_unique_inst_id(seq_no, piece)).perceptron_sum_at_prediction = pv.LSUM;
+@@ -1706,6 +1715,9 @@
+ void CBP2025_RUNLTS::lookahead_push(u64 PC, int brtype, bool taken, u64 nextPC) { p_impl->lookahead_push(PC, brtype, taken, nextPC); }
+ void CBP2025_RUNLTS::lookahead_set_reg(u64 reg, u64 value) { p_impl->lookahead_set_reg(reg, value); }
+ void CBP2025_RUNLTS::lookahead_clear_reg(u64 reg) { p_impl->lookahead_clear_reg(reg); }
++bool CBP2025_RUNLTS::core_had(u64 pc, u64 reg) const { return p_impl->core_had(pc, reg); }
++u64 CBP2025_RUNLTS::core_reg(u64 reg) const { return p_impl->core_reg(reg); }
++u64 CBP2025_RUNLTS::digest_of(u64 reg, u64 value) const { return p_impl->digest_of(reg, value); }
+ u64 CBP2025_RUNLTS::lookahead_reg(u64 reg) const { return p_impl->lookahead_reg(reg); }
+ bool CBP2025_RUNLTS::trusts_register(u64 pc, u64 reg) const { return p_impl->trusts_register(pc, reg); }
+ u64 CBP2025_RUNLTS::seed() const { return nRUNLTS::Seed; }
+diff a/predictors/runlts/my_cond_branch_predictor.h b/predictors/runlts/my_cond_branch_predictor.h
+--- a/predictors/runlts/my_cond_branch_predictor.h
++++ b/predictors/runlts/my_cond_branch_predictor.h
+@@ -29,6 +29,9 @@
+     void lookahead_push(u64 PC, int brtype, bool taken, u64 nextPC);
+     void lookahead_set_reg(u64 reg, u64 value);
+     void lookahead_clear_reg(u64 reg);
++    bool core_had(u64 pc, u64 reg) const;
++    u64 core_reg(u64 reg) const;
++    u64 digest_of(u64 reg, u64 value) const;
+     u64 lookahead_reg(u64 reg) const;   // the digest RBias reads, or ~0 when unavailable
+     bool trusts_register(u64 pc, u64 reg) const;   // the weight that lets RBias use it is not negative
+     u64 seed() const;   // the generator state, for run reports

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bitset>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
@@ -24,6 +25,8 @@ struct ProjectedRegisterQuery {
 
 enum class ProjectedRegisterOrigin { completed_write, projection };
 
+using RegisterSet = std::bitset<66>;
+
 struct ProjectedRegisterValue {
     uint64_t value;
     uint64_t producer_sequence;  // dynamic identity of the observed source write
@@ -38,6 +41,12 @@ public:
     virtual ~ProjectedRegisterSource() = default;
 
     virtual void notify_walk_block(uint64_t, uint64_t, uint64_t) const {}
+
+    // Registers whose value a walk may have changed since it started: those written by an
+    // instruction still in flight when it started, and those its block at `depth` is known to
+    // write from earlier executions. Both are empty until the walk's first block is notified.
+    virtual void inflight_writes(uint64_t /*walk_id*/, RegisterSet &) const {}
+    virtual void block_writes(uint64_t /*walk_id*/, uint64_t /*depth*/, RegisterSet &) const {}
 
     std::optional<ProjectedRegisterValue> lookup(const ProjectedRegisterQuery &query) const
     {
@@ -197,6 +206,24 @@ public:
         }
     }
 
+    void inflight_writes(uint64_t walk_id, RegisterSet &regs) const override {
+        const auto snap = walk_snapshots.find(walk_id);
+        if (snap == walk_snapshots.end()) return;
+        for (const auto &blk : snap->second.inflight)
+            for (const auto &w : blk.writers) regs.set(w.first);
+    }
+
+    void block_writes(uint64_t walk_id, uint64_t depth, RegisterSet &regs) const override {
+        const auto snap = walk_snapshots.find(walk_id);
+        if (snap == walk_snapshots.end()) return;
+        const auto block = snap->second.walk_blocks.find(depth);
+        if (block == snap->second.walk_blocks.end()) return;
+        // The delta table holds an entry for every register the block changed when it committed.
+        for (auto it = delta_table.lower_bound({block->second, 0});
+             it != delta_table.end() && it->first.first == block->second; ++it)
+            regs.set(it->first.second);
+    }
+
 private:
     std::optional<ProjectedRegisterValue> observe(const ProjectedRegisterQuery &query) const override {
         if (query.reg == 65) {
@@ -333,4 +360,5 @@ private:
 struct WalkRegisterInputs {
     const ProjectedRegisterSource *rbias = nullptr;
     const ProjectedRegisterSource *bfetch = nullptr;
+    bool rbias_cleared = false;   // for the run report, the core predictor applies the rule
 };

@@ -27,6 +27,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <inttypes.h>
 #include <assert.h>
 #include <string.h>
+#include <array>
 #include <charconv>
 #include <climits>
 #include <cmath>
@@ -89,6 +90,7 @@ void knobs(const std::string &text)
       else if (key == "filterthr") BFETCH_FILTER_THRESHOLD = decimal(key, value, 0, INT_MAX);
       else if (key == "shadow") BFETCH_SHADOW = decimal(key, value, 0, 2);
       else if (key == "projected_reg") BFETCH_PROJECTED_REG = decimal(key, value, 0, 1);
+      else if (key == "projected_rbias") BFETCH_PROJECTED_RBIAS = decimal(key, value, 0, 2);
       else if (key == "l1pflru") PF_FILL_LRU_L1 = decimal(key, value, 0, 1);
       else if (key == "llcpflru") PF_FILL_LRU_LLC = decimal(key, value, 0, 1);
       else invalid("B-Fetch knob", kv);
@@ -178,6 +180,8 @@ int parseargs(int argc, char **argv)
          invalid("cache geometry", "a lower-level block must cover an upper-level fill");
       if (BFETCH_SHADOW && (!BFETCH_ENABLE || BFETCH_PRED != 0))
          invalid("shadow mode", "requires oracle lookahead");
+      if (BFETCH_PROJECTED_RBIAS && (!BFETCH_ENABLE || (BFETCH_PRED != 2 && BFETCH_SHADOW != 1)))
+         invalid("projected RBias registers", "require the core lookahead or shadow mode 1");
       validate_predictor_policies(CORE_HISTORY_POLICY, BFETCH_ENABLE, BFETCH_PRED == 2, BFETCH_SHADOW != 0);
       return i;
    } else {
@@ -194,8 +198,10 @@ int parseargs(int argc, char **argv)
              "\t[optional: -B <oracle|tournament|core> to enable B-Fetch with that lookahead predictor]\n"
              "\t[optional: -C <threshold> B-Fetch path confidence threshold, default 0.75]\n"
              "\t[optional: -L <branches> B-Fetch maximum lookahead depth, default 32]\n"
-             "\t[optional: -K brtc=<n>,mht=<n>,width=<n>,filter=<0|1>,filterinit=<n>,filterthr=<n>,probe=<n>,shadow=<0|1|2>,projected_reg=<0|1>,l1pflru=<0|1>,llcpflru=<0|1>\n"
+             "\t[optional: -K brtc=<n>,mht=<n>,width=<n>,filter=<0|1>,filterinit=<n>,filterthr=<n>,probe=<n>,shadow=<0|1|2>,projected_reg=<0|1>,projected_rbias=<0|1|2>,l1pflru=<0|1>,llcpflru=<0|1>\n"
              "\t           B-Fetch table sizes, lookahead branches per cycle, per-load filter and its initial counter value,\n"
+             "\t           whether projected register values feed B-Fetch's addresses and RUNLTS's RBias in the lookahead,\n"
+             "\t           where 2 gives RBias no value for a register the lookahead path may have changed,\n"
              "\t           and whether prefetched blocks are inserted at LRU in the L1D and in the L2/L3]\n"
              // "\t[optional: -f <pipeline_fill_latency>]\n"
              "\t[optional: -M <num_ldst_lanes>\n"
@@ -235,6 +241,7 @@ static int simulate(int argc, char **argv)
   // for checking every lookahead against the real path. Timing is unaffected.
   std::deque<std::unique_ptr<db_t>> ahead;
   std::deque<BranchRecord> brecs;
+  std::array<bool, 65> loaded{};   // registers whose value a load since the last branch decides
   const size_t branches_needed = BFETCH_ENABLE ? (BFETCH_MAX_DEPTH + 2) : 0;
   bool trace_done = false;
   auto refill = [&]() {
@@ -253,13 +260,20 @@ static int simulate(int argc, char **argv)
            r.cond = is_cond_br(next->insn_class);
            r.indirect = is_uncond_ind_br(next->insn_class);
            brecs.push_back(std::move(r));
+           loaded.fill(false);
         }
         else if (next->is_load && !brecs.empty())
            brecs.back().loads.emplace_back(next->pc, next->addr);
-        // Shadow mode 2 needs the register values written between branches, a branch's own
-        // write included, since it lands after the branch is predicted.
-        if (BFETCH_SHADOW == 2 && next->D.valid && !brecs.empty())
-           brecs.back().writes.emplace_back(next->D.log_reg, next->D.value);
+        // Shadow scoring with true or projected registers needs the values written between
+        // branches, a branch's own write included, since it lands after the branch is predicted.
+        if ((BFETCH_SHADOW == 2 || (BFETCH_SHADOW && BFETCH_PROJECTED_RBIAS)) && next->D.valid && !brecs.empty())
+        {
+           bool by_load = next->is_load;
+           for (const auto *source : {&next->A, &next->B, &next->C})
+              by_load |= source->valid && source->log_reg < loaded.size() && loaded[source->log_reg];
+           if (next->D.log_reg < loaded.size()) loaded[next->D.log_reg] = by_load;
+           brecs.back().writes.emplace_back(next->D.log_reg, next->D.value, by_load);
+        }
      }
   };
   sim->set_branch_records(&brecs);
