@@ -13,7 +13,7 @@ The integrated-correctness branch combines chronological CPU and cache timing, p
 | `scripts/` | Run, parse and summary scripts |
 | `results/` | Simulator logs and CSV summaries |
 | `bin/` | Frozen simulator binaries, one set per results folder |
-| `docs/` | `bfetch_design.md` maps the paper to our code, `corrected_study.md` and `rbias_projection.md` report the results on the corrected simulator, `status_report.docx` is built from `status_report.json` |
+| `docs/` | `bfetch_design.md` maps the paper to our code, `corrected_study.md`, `sensitivity_corrected.md` and `rbias_projection.md` report the results on the corrected simulator, `status_report.docx` is built from `status_report.json` |
 
 ## Setup
 
@@ -54,6 +54,7 @@ Other configurations, with oracle disambiguation:
 - Letting one blocked candidate in 64 through the filter adds about 1.1% geomean, but 15 to 25 traces end up more than 1% slower than without prefetching.
 - The register projection from pull request 2 adds about 0.3% geomean, and no trace ends up more than 1% slower than without prefetching.
 - Projected register values for RUNLTS's RBias component do not help. RUNLTS makes 0.9% more mispredictions along the oracle's path with them. If RBias instead ignores every register the path may have changed, it makes 1.4% fewer, and 2.9% fewer at depth 16 to 31. Neither makes B-Fetch faster. [rbias_projection.md](docs/rbias_projection.md) has the details.
+- Other confidence thresholds, smaller tables and limited memory bandwidth do not separate the three predictors. They stay within 0.24 points of each other and behind the oracle. At one L3 block every 20 cycles the oracle gains 2.49% and the real predictors about 2.1%, no more than the stride prefetcher, and 6 to 30 traces end up more than 1% slower than without prefetching. [sensitivity_corrected.md](docs/sensitivity_corrected.md) has the details.
 
 ## Our changes to the simulator
 
