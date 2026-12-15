@@ -1,0 +1,63 @@
+--- a/cbp2025/lib/bfetch.h
++++ b/cbp2025/lib/bfetch.h
+@@ -3,6 +3,9 @@
+ // adapted to the CBP2025 trace-driven timing model. docs/bfetch_design.md maps each
+ // structure of the paper to this code and lists where we had to make choices.
+ 
++#include <cstdio>
++#include <map>
++#include <cstdlib>
+ #include <algorithm>
+ #include <array>
+ #include <cstdint>
+@@ -790,8 +793,34 @@
+         return sum >= filter_threshold;
+     }
+ 
++    static bool diag_allows(uint64_t load_pc)
++    {
++        static const std::vector<uint64_t> only = [] {
++            std::vector<uint64_t> v;
++            for (const char *s = std::getenv("DIAG_ONLY_PCS"); s && *s;) {
++                char *end = nullptr; v.push_back(std::strtoull(s, &end, 16)); s = *end == ',' ? end + 1 : end;
++            }
++            return v;
++        }();
++        return only.empty() || std::find(only.begin(), only.end(), load_pc) != only.end();
++    }
++
++    // newest executed value of the register that addresses this load, kept by lookup()
++    std::map<uint64_t, uint64_t> diag_base;
++    std::map<std::pair<uint64_t, int64_t>, uint64_t> diag_hist;
++    void diag_distance(uint64_t load_pc, uint64_t block)
++    {
++        if (!std::getenv("DIAG_DISTANCE")) return;
++        const auto b = diag_base.find(load_pc);
++        if (b != diag_base.end()) ++diag_hist[{load_pc, (static_cast<int64_t>(block >> 6) - static_cast<int64_t>(b->second >> 6))}];
++    }
++public:
++    ~BFetch() { for (const auto &[k, n] : diag_hist) if (n > 1000) std::printf("DIAGDIST %llx %lld %llu\n", (unsigned long long)k.first, (long long)k.second, (unsigned long long)n); }
++private:
++
+     void candidate(uint64_t block, uint64_t load_pc, uint64_t cycle, const TruthLoads *truth, bool unknown = false)
+     {
++        if (!diag_allows(load_pc)) return;
+         ++stat_candidates;
+         if (truth) {   // does any load of that block instance touch this 64B block?
+             ++stat_onpath_candidates;
+@@ -831,6 +860,7 @@
+         p.probe = probe;
+         stat_probe_queued += probe;
+         queue.push_back(p);   // chronological stage dispatch, stable within the group
++        diag_distance(load_pc, block);
+         recent[recent_next] = block;
+         recent_next = (recent_next + 1) % RECENT_PF_ENTRIES;
+         ++stat_queued;
+@@ -856,6 +886,7 @@
+             const uint64_t off = projection ? (r.has_proj_offset ? r.proj_offset : r.offset) : r.offset;
+             const uint64_t addr = base + off + (is_projected ? 0 : static_cast<uint64_t>(loop_cnt) * r.loop_delta);
+             const uint64_t block = addr & ~63ull;
++            if (std::getenv("DIAG_DISTANCE")) diag_base[r.load_pc] = base;
+             if (truth) {   // compare with the real address of the same load in that block instance
+                 const auto it = std::find_if(truth->begin(), truth->end(), [&r](const auto &l) { return l.first == r.load_pc; });
+                 if (it != truth->end()) {

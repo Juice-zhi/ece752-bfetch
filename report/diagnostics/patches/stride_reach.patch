@@ -1,0 +1,22 @@
+--- a/cbp2025/lib/stride_prefetcher.h
++++ b/cbp2025/lib/stride_prefetcher.h
+@@ -54,7 +54,9 @@
+ }
+ 
+ constexpr uint64_t NUM_RPT_ENTRIES = 1024;
+-constexpr uint64_t PREFETCH_MULTIPLIER = 2; // 2 because when we lookahead, we are 1 behind, so need next(next(access))
++// Diagnostic only: how many strides ahead of the last executed address the prefetch goes. 2 in the study.
++#include <cstdlib>
++inline uint64_t diag_stride_distance() { static const uint64_t d = std::getenv("DIAG_STRIDE_DISTANCE") ? std::strtoull(std::getenv("DIAG_STRIDE_DISTANCE"), nullptr, 10) : 2; return d; }
+ constexpr int PF_QUEUE_SIZE = 32;
+ constexpr uint64_t CACHE_LINE_MASK = ~63lu;
+ constexpr uint64_t PF_MUST_ISSUE_BEFORE_CYCLES = 8;
+@@ -293,7 +295,7 @@
+             return;
+         }
+ 
+-        Prefetch pf{entry.current_address + entry.stride * PREFETCH_MULTIPLIER, cycle};
++        Prefetch pf{entry.current_address + entry.stride * diag_stride_distance(), cycle};
+         spdlog::debug("Prefetcher: Queuing a new prefetch: {} Entry {}", pf, entry);
+ 
+         auto it = std::find_if(queue.begin(), queue.end(), [&](const Prefetch & qpf)

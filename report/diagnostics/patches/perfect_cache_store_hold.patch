@@ -1,0 +1,37 @@
+--- a/cbp2025/lib/uarchsim.cc
++++ b/cbp2025/lib/uarchsim.cc
+@@ -38,6 +38,13 @@
+ #include "uarchsim.h"
+ #include "operand_readiness.h"
+ #include "parameters.h"
++#include <cstdlib>
++#include <functional>
++#include <map>
++// Diagnostic only: with a perfect data cache, keep each store in the store queue for the L1 latency,
++// as an ordinary L1 hit does.
++static bool diag_hold_stores() { static const bool on = std::getenv("DIAG_HOLD_STORES") != nullptr; return on; }
++static std::multimap<uint64_t, std::function<void()>> diag_writes;
+ 
+ uarchsim_t::uarchsim_t(bool campaign)
+       :L3(L3_SIZE, L3_ASSOC, L3_BLOCKSIZE, L3_LATENCY, (cache_t *)NULL)
+@@ -356,6 +363,9 @@
+             ++op->outstanding;
+             L1.request(cycle, addr, CacheAccess::Store, 0, false,
+                        [op](uint64_t) { --op->outstanding; });
++         } else if (WRITE_ALLOCATE && diag_hold_stores()) {
++            ++op->outstanding;
++            diag_writes.emplace(cycle + L1_LATENCY, [op] { --op->outstanding; });
+          }
+          continue;
+       }
+@@ -530,6 +540,10 @@
+    if (ldst_lanes) ldst_lanes->advance_base_cycle(cycle);
+    if (alu_lanes) alu_lanes->advance_base_cycle(cycle);
+    L3.advance(cycle);
++   while (!diag_writes.empty() && diag_writes.begin()->first <= cycle) {
++      diag_writes.begin()->second();
++      diag_writes.erase(diag_writes.begin());
++   }
+    while (!agen.empty()) {
+       address_ready(agen.front());
+       agen.pop_front();
